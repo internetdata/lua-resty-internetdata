@@ -128,7 +128,7 @@ serve() {
 }
 
 run() {
-    local image="$1" host="$2" refused
+    local image="$1" host="$2" refused said
     config "$host" '"VPN tor"' > "$work/$host.conf"
     config "$host" '"proxies"' > "$work/$host-broken.conf"
     docker run --rm -v "$here:/w:ro" -w /w "$image" /usr/local/openresty/luajit/bin/luajit t/rules.lua || return 1
@@ -141,9 +141,8 @@ run() {
     serve "$image" "$host-fresh.conf" --detach --network-alias "$host-fresh" > /dev/null
     serve "$image" "$host.conf" --detach --name "$network-$host" --network-alias "$host" > /dev/null
     docker run --rm --network "$network" -v "$here/scripts/visit.mjs:/visit.mjs:ro" "$node" node /visit.mjs "$host" || return 1
-    docker exec "$network-$host" sh -c 'cat /usr/local/openresty/nginx/logs/error.log 2> /dev/null' | grep -qF 'which crawlers are genuine' ||
-        docker logs "$network-$host" 2>&1 | grep -qF 'which crawlers are genuine' ||
-        { echo "the log never warned of refusing a search engine"; return 1; }
+    said="$(docker logs "$network-$host" 2>&1; docker exec "$network-$host" sh -c 'cat /usr/local/openresty/nginx/logs/error.log 2> /dev/null' || true)"
+    grep -qF 'which crawlers are genuine' <<< "$said" || { echo "the log never warned of refusing a search engine"; return 1; }
 }
 
 hosts=()
