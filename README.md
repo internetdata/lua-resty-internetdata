@@ -100,6 +100,8 @@ if found then
 end
 ```
 
+If you're writing a plugin for another gateway that runs on OpenResty, `compile` reads settings that stand beside `setup`'s, and `check` and `refusal` leave the answer to your code.
+
 ## Settings
 
 What `setup` takes. A list is a table, or text with commas or spaces between, as an environment variable holds one.
@@ -155,7 +157,9 @@ Under `satisfy any`, OpenResty takes a Lua handler that returns as permission, p
 
 Country and network rules work on a free key, and company rules on a paid plan that includes the company, at the volume you need. The [pricing page](https://internetdata.io/pricing?utm_source=readme&utm_medium=referral&utm_campaign=lua-resty-internetdata) says which plan answers what. A rule on something your plan doesn't answer never matches, and the error log says so once an hour.
 
-A crawler whose operator vouches for its address, such as Googlebot, is never refused, where your plan answers `bot`. Without that, let the ranges your search engines publish through with `allow_ips` before you act on `hosting` or let in only some countries. The log reminds you once. A privacy relay is judged as a relay alone, even where it runs on a hosting network.
+A crawler whose operator vouches for its address, such as Googlebot, is never refused, where your plan answers `bot`. Without that, let the ranges your search engines publish through with `allow_ips` before you act on `hosting` or let in only some countries. The log reminds you once.
+
+Most people on a privacy relay have an iPhone or a company laptop, and many of its addresses are on hosting networks or in proxy pools as well. So one never matches `hosting` or a proxy signal: `relay` alone decides about them.
 
 ## Costs and failures
 

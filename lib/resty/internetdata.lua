@@ -13,6 +13,9 @@ local USER_AGENT = "internetdata-openresty/" .. _M._VERSION
 local SIGNALS = { "vpn", "tor", "pubproxy", "resproxy", "mobproxy", "dcproxy", "ispproxy", "hosting", "relay", "smtp" }
 local PROXIES = { "pubproxy", "resproxy", "mobproxy", "dcproxy", "ispproxy" }
 
+--- What `block` may name.
+_M.signals = SIGNALS
+
 -- Every country InternetData answers with: ISO 3166-1's two-letter codes, and XK for Kosovo.
 local COUNTRIES = [[
     AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW
@@ -68,6 +71,10 @@ local function set_of(list)
 end
 
 local IS_SIGNAL = set_of(SIGNALS)
+-- Many of iCloud Private Relay's own addresses are on hosting networks or seen in proxy pools too, so neither counts
+-- against one: the relay signal alone says what becomes of its people.
+local NOT_FOR_RELAYS = set_of(PROXIES)
+NOT_FOR_RELAYS.hosting = true
 local IS_COUNTRY = {}
 for code in COUNTRIES:gmatch("%u%u") do
     IS_COUNTRY[code] = true
@@ -298,9 +305,9 @@ local function read_settings(options)
     return read
 end
 
---- Reads the settings, for init_by_lua. One that is wrong raises an error that names it, so nginx refuses to start.
-function _M.setup(options)
-    local read = read_settings(options or {})
+-- The settings with the key and the memory they need, which a policy takes from the server's.
+local function read_whole(options)
+    local read = read_settings(options)
     if type(read.api_key) ~= "string" or read.api_key:find("^%s*$") then
         wrong("api_key", "is not set")
     end
@@ -314,6 +321,15 @@ function _M.setup(options)
         wrong("dict", 'is "' .. name .. '", which nginx has none of: declare it with lua_shared_dict ' .. name ..
             " 16m;")
     end
+    read.keys = ""
+    read.agent = USER_AGENT
+    return read
+end
+
+--- Reads the settings, for init_by_lua. One that is wrong raises an error that names it, so nginx refuses to start.
+function _M.setup(options)
+    options = options or {}
+    local read = read_whole(options)
     local named = {}
     for name, own in pairs(options.policies or {}) do
         local merged = {}
@@ -334,8 +350,21 @@ function _M.setup(options)
             merged.block_countries = nil
         end
         named[name] = read_settings(merged)
+        named[name].api_key, named[name].keys, named[name].agent = read.api_key, read.keys, read.agent
     end
     base, policies = read, named
+end
+
+--- Reads settings that stand beside setup's, for a plugin that holds several sets at once, as Kong's does. `check` and
+-- `refusal` take what it returns, and `agent` names the plugin to the API. A wrong setting raises an error that names it.
+-- Two sets share answers where they share a key, whose plan decides what an answer holds, and what decides how long one
+-- is kept and when a lookup has failed: one set's short timeout never rests another's lookups.
+function _M.compile(options, agent)
+    local read = read_whole(options)
+    read.keys = "internetdata:" ..
+        ngx.md5(table.concat({ read.base_url, read.api_key, read.cache_ttl, read.timeout_ms }, " ")) .. ":"
+    read.agent = agent .. " " .. USER_AGENT
+    return read
 end
 
 ---- Rules
@@ -348,8 +377,7 @@ local function judge(settings, found)
         return matched
     end
     for _, signal in ipairs(settings.block) do
-        -- iCloud Private Relay and company gateways run on hosting networks, so a relay is judged as a relay alone.
-        if found.flags[signal] and not (signal == "hosting" and found.flags.relay) then
+        if found.flags[signal] and not (found.flags.relay and NOT_FOR_RELAYS[signal]) then
             matched[#matched + 1] = signal
         end
     end
@@ -369,26 +397,26 @@ local function judge(settings, found)
 end
 
 -- A misconfiguration is the same on every request, so each message is logged once in a while.
-local function say(dict, message, every)
-    if dict:add("said:" .. message, true, every) then
+local function say(settings, message, every)
+    if ngx.shared[settings.dict]:add(settings.keys .. "said:" .. message, true, every) then
         ngx.log(ngx.ERR, "internetdata: ", message)
     end
 end
 
 -- Says which rules the key's answers can't decide, since nothing else shows that they never match, and which can catch
 -- a search engine where no answer says who is one.
-local function warn_of_gaps(dict, settings, found)
+local function warn_of_gaps(settings, found)
     local never = ", which your plan's answers don't include, so it never matches"
     for _, signal in ipairs(settings.block) do
         if found.flags[signal] == nil then
-            say(dict, "block names " .. signal .. never, 3600)
+            say(settings, "block names " .. signal .. never, 3600)
         end
     end
     if next(settings.block_companies) and not found.company then
-        say(dict, "block_companies is a rule on the company" .. never, 3600)
+        say(settings, "block_companies is a rule on the company" .. never, 3600)
     end
     if not found.bots and (next(settings.allow_countries) or set_of(settings.block).hosting) then
-        say(dict, "your plan's answers don't say which crawlers are genuine, so block's hosting and allow_countries " ..
+        say(settings, "your plan's answers don't say which crawlers are genuine, so block's hosting and allow_countries " ..
             "can refuse a search engine: name its ranges in allow_ips", 3600)
     end
 end
@@ -470,7 +498,7 @@ local function ask(settings, ip)
             Host = port == "" and host or host .. ":" .. port,
             Authorization = "Bearer " .. settings.api_key,
             Accept = "application/json",
-            ["User-Agent"] = USER_AGENT,
+            ["User-Agent"] = settings.agent,
             -- An empty list sends none. lua-resty-http 0.18 sends the visitor's own where a request doesn't say.
             traceparent = {},
         },
@@ -515,8 +543,8 @@ local CONNECTS = { rewrite = true, access = true, content = true, timer = true, 
 -- one address that arrive together wait for one lookup.
 local function look_up(settings, ip)
     local dict = ngx.shared[settings.dict]
-    local key = "ip:" .. ip
-    local found = kept(dict, key) or kept(dict, "rest")
+    local key, rest, failures = settings.keys .. "ip:" .. ip, settings.keys .. "rest", settings.keys .. "failures"
+    local found = kept(dict, key) or kept(dict, rest)
     if found then
         return found
     end
@@ -530,7 +558,7 @@ local function look_up(settings, ip)
         return failure("network", tostring(err))
     end
     local waited
-    waited, err = lock:lock("lock:" .. ip)
+    waited, err = lock:lock(settings.keys .. "lock:" .. ip)
     if not waited then
         return failure("network", "the lookup it waited for never ended: " .. tostring(err))
     end
@@ -545,11 +573,11 @@ local function look_up(settings, ip)
         found = answer
         keep(dict, key, found, found.error and math.min(FAILURE_TTL, settings.cache_ttl) or settings.cache_ttl)
         if found.error == "network" or found.error == "server_error" then
-            if (dict:incr("failures", 1, 0) or 0) >= REST_AFTER then
-                keep(dict, "rest", found, REST_TTL)
+            if (dict:incr(failures, 1, 0) or 0) >= REST_AFTER then
+                keep(dict, rest, found, REST_TTL)
             end
         else
-            dict:delete("failures")
+            dict:delete(failures)
         end
     end
     lock:unlock()
@@ -678,39 +706,33 @@ code { font-size: 0.92em; overflow-wrap: anywhere; }
 </html>
 ]]
 
+--- What a refused visitor is answered, and its content type: a page for a browser, and JSON for anything else.
+function _M.refusal(settings, signals)
+    if not (ngx.var.http_accept or ""):find("text/html", 1, true) then
+        return '{"error":"access denied"}', "application/json"
+    end
+    local values = { message = settings.block_message or reason(signals), ip = ngx.var.remote_addr }
+    local page = PAGE:gsub("{(%a+)}", function(name) return values[name] and escaped(values[name]) end)
+    return page, "text/html; charset=utf-8"
+end
+
 local function refuse(settings, signals)
     -- As ngx_lua's documentation asks of an answer that leaves the request's body unread.
     ngx.req.discard_body()
     ngx.status = ngx.HTTP_FORBIDDEN
     ngx.header["Cache-Control"] = "no-store"
-    if (ngx.var.http_accept or ""):find("text/html", 1, true) then
-        local values = { message = settings.block_message or reason(signals), ip = ngx.var.remote_addr }
-        ngx.header["Content-Type"] = "text/html; charset=utf-8"
-        ngx.print((PAGE:gsub("{(%a+)}", function(name) return values[name] and escaped(values[name]) end)))
-    else
-        ngx.header["Content-Type"] = "application/json"
-        ngx.print('{"error":"access denied"}')
-    end
+    local body, content_type = _M.refusal(settings, signals)
+    ngx.header["Content-Type"] = content_type
+    ngx.print(body)
     return ngx.exit(ngx.HTTP_FORBIDDEN)
 end
 
---- Checks the visitor, for access_by_lua: by the server's rules, or those of the policy it names. What is found is left
--- in ngx.ctx.internetdata for your own code, `{ found, matched, error }`.
-function _M.access(policy)
+--- Looks the visitor up and tells the app who they are, by settings that compile read. Returns the rules to refuse them
+-- for, or nil where they may pass. What is found is left in ngx.ctx.internetdata, `{ found, matched, error }`. Drops
+-- first whatever the visitor sent under our headers' names, as strip does.
+function _M.check(settings)
     _M.strip()
     ngx.ctx.internetdata = { matched = {} }
-    if not base then
-        ngx.log(ngx.ERR, "internetdata: setup was never called: call it in init_by_lua")
-        return
-    end
-    local settings = base
-    if policy then
-        settings = policies[policy]
-        if not settings then
-            say(ngx.shared[base.dict], 'access names the policy "' .. tostring(policy) .. '", and setup has none', 60)
-            settings = base
-        end
-    end
     -- nginx's own realip module puts the visitor's address here when a proxy it trusts is in front.
     local address, ip = ngx.var.binary_remote_addr, ngx.var.remote_addr
     if #address == 16 and address:sub(1, 12) == MAPPED then
@@ -719,30 +741,50 @@ function _M.access(policy)
         ip = ("%d.%d.%d.%d"):format(address:byte(1, 4))
     end
     if (#address ~= 4 and #address ~= 16) or not is_public(address) or in_ranges(address, settings.allow_ips) then
-        return
+        return nil
     end
 
-    local dict = ngx.shared[settings.dict]
     local found = look_up(settings, ip)
     if found.error then
         ngx.ctx.internetdata = { error = found.error, matched = {} }
-        say(dict, "a lookup failed (" .. found.error .. "): " .. found.message, 60)
+        say(settings, "a lookup failed (" .. found.error .. "): " .. found.message, 60)
         tell("Error", found.error)
         if settings.fail_closed then
             tell("Matched", "unavailable")
-            return refuse(settings, { "unavailable" })
+            return { "unavailable" }
         end
-        return
+        return nil
     end
-    warn_of_gaps(dict, settings, found)
+    warn_of_gaps(settings, found)
     local matched = judge(settings, found)
     ngx.ctx.internetdata = { found = found, matched = matched }
     if settings.forward then
         tell_all(found)
     end
     tell("Matched", table.concat(matched, ","))
-    if #matched > 0 and settings.action == "block" then
-        return refuse(settings, matched)
+    return #matched > 0 and settings.action == "block" and matched or nil
+end
+
+--- Checks the visitor, for access_by_lua: by the server's rules, or those of the policy it names. What is found is left
+-- in ngx.ctx.internetdata for your own code, `{ found, matched, error }`.
+function _M.access(policy)
+    if not base then
+        _M.strip()
+        ngx.ctx.internetdata = { matched = {} }
+        ngx.log(ngx.ERR, "internetdata: setup was never called: call it in init_by_lua")
+        return
+    end
+    local settings = base
+    if policy then
+        settings = policies[policy]
+        if not settings then
+            say(base, 'access names the policy "' .. tostring(policy) .. '", and setup has none', 60)
+            settings = base
+        end
+    end
+    local refused = _M.check(settings)
+    if refused then
+        return refuse(settings, refused)
     end
 end
 

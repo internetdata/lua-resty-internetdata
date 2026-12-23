@@ -3,7 +3,7 @@ package.path = "lib/?.lua;/usr/local/openresty/lualib/?.lua;" .. package.path
 package.cpath = "/usr/local/openresty/lualib/?.so;" .. package.cpath
 package.loaded["resty.http"] = {}
 package.loaded["resty.lock"] = {}
-ngx = { shared = { internetdata = {} } }
+ngx = { shared = { internetdata = {} }, md5 = function(text) return "md5 of " .. text end }
 
 local cjson = require "cjson.safe"
 local internetdata = require "resty.internetdata"
@@ -58,10 +58,16 @@ same(judged({ block_companies = { "Example, Inc." } }), "")
 local nameless = with(paid, { company = { name = "", domain = "", type = "" } })
 same(judged({ block_companies = { "", " " }, block = { "" }, block_countries = " " }, nameless), "")
 
--- A relay is judged as a relay alone, a vouched-for bot is never refused, and no country matches no list.
+-- A relay counts as no proxy and no hosting network, a vouched-for bot is never refused, and no country matches no list.
 local relay = with(paid, { is_vpn = false, is_relay = true, is_hosting = true })
 same(judged({ block = "hosting" }, relay), "")
 same(judged({ block = "hosting relay" }, relay), "relay")
+local proxies = "pubproxy resproxy mobproxy dcproxy ispproxy"
+local pooled = with(relay, { is_pubproxy = true, is_resproxy = true, is_mobproxy = true, is_dcproxy = true, is_ispproxy = true })
+same(judged({ block = proxies }, pooled), "")
+same(judged({ block = proxies .. " relay" }, pooled), "relay")
+same(judged({ block = proxies }, with(pooled, { is_relay = false })), proxies)
+same(judged({ block = "vpn", block_countries = country }, with(pooled, { is_vpn = true })), "vpn country")
 local everything = { block = "vpn hosting", allow_countries = "AQ" }
 same(judged(everything, with(paid, { bot = { verified = true } })), "")
 same(judged(everything, with(paid, { bot = { verified = false } })), "vpn hosting country")
@@ -86,6 +92,19 @@ same(judged(policies, paid, "login"), "vpn country")
 same(judged(policies, paid, "home"), "")
 same(private.policy("open").action, "log")
 same(private.policy("login").action, "block")
+
+-- Sets of settings that stand side by side share answers by key and by how they are kept, and leave setup's own alone.
+local own = private.policy()
+local one = internetdata.compile({ api_key = " one ", block = "tor" }, "internetdata-kong/1.0.0")
+same(one.agent, "internetdata-kong/1.0.0 internetdata-openresty/" .. internetdata._VERSION)
+same(one.keys, internetdata.compile({ api_key = "one", block = "vpn" }, "x/1").keys)
+for _, other in ipairs({ { api_key = "two" }, { api_key = "one", cache_ttl = 60 }, { api_key = "one", timeout_ms = 50 } }) do
+    same(one.keys ~= internetdata.compile(other, "x/1").keys, true, "sets that share no answers")
+end
+same(table.concat(private.judge(one, private.record_of(with(paid, { is_tor = true }))), " "), "tor")
+same(private.policy(), own)
+same(select(2, pcall(internetdata.compile, { api_key = "k", block = "proxies" }, "x/1")):find("block names", 1, true) ~= nil, true)
+same(select(2, pcall(internetdata.compile, {}, "x/1")), "internetdata: api_key is not set")
 
 -- A wrong setting is named, and raised before nginx starts.
 for message, options in pairs({
