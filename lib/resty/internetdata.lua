@@ -6,7 +6,7 @@ local cjson = require "cjson.safe"
 local http = require "resty.http"
 local resty_lock = require "resty.lock"
 
-local _M = { _VERSION = "1.0.0" }
+local _M = { _VERSION = "1.1.0" }
 
 local USER_AGENT = "internetdata-openresty/" .. _M._VERSION
 
