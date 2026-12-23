@@ -15,7 +15,9 @@ version="$(sed -nE 's/^local _M = \{ _VERSION = "([0-9.]+)" \}$/\1/p' "$here/lib
 rockspec="lua-resty-internetdata-$version-1.rockspec"
 [ -f "$here/$rockspec" ] || { echo "no $rockspec" >&2; exit 1; }
 
+# LuaRocks packs an upload's source from a clone, and the image has neither tool that takes.
 build='
+    apt-get update -qq > /dev/null && apt-get install -y -qq --no-install-recommends git zip > /dev/null 2>&1
     export HOME=/tmp/home
     mkdir -p "$HOME"
     (umask 077 && printf "%s\n" github_account=internetdata "github_token=${OPM_GITHUB_TOKEN:-none}" \
@@ -25,10 +27,18 @@ build='
     luarocks lint "$ROCKSPEC"
 '
 if [ "${DRY_RUN:-}" = 1 ]; then
-    docker run --rm -v "$work:/w" -w /w -e ROCKSPEC="$rockspec" "$image" bash -ec "$build"'
-        mkdir /tmp/opm
+    docker run --rm -v "$work:/w" -w /w -e ROCKSPEC="$rockspec" -e VERSION="$version" "$image" bash -ec "$build"'
+        mkdir /tmp/opm /tmp/clone /tmp/pack
         tar -xzf lua-resty-internetdata-*.tar.gz -C /tmp/opm --strip-components=1
-        luarocks make --tree=/tmp/rocks --deps-mode=none "$ROCKSPEC" > /tmp/rocks.out 2>&1 || { cat /tmp/rocks.out >&2; exit 1; }
+        cp -r lib "$ROCKSPEC" /tmp/clone/
+        git -C /tmp/clone init -q
+        git -C /tmp/clone add -A
+        git -C /tmp/clone -c user.name=dry -c user.email=dry@example.com commit -qm dry
+        git -C /tmp/clone tag "v$VERSION"
+        cd /tmp/pack
+        sed "s#git+https://[^\"]*#git+file:///tmp/clone#" "/w/$ROCKSPEC" > "$ROCKSPEC"
+        { luarocks pack "$ROCKSPEC" && luarocks install --tree=/tmp/rocks --deps-mode=none "${ROCKSPEC%.rockspec}.src.rock"; } \
+            > /tmp/rocks.out 2>&1 || { cat /tmp/rocks.out >&2; exit 1; }
         for from in /tmp/opm/lib /tmp/rocks/share/lua/5.1 ; do
             LUA_PATH="$from/?.lua;/usr/local/openresty/lualib/?.lua" LUA_CPATH="/usr/local/openresty/lualib/?.so" \
                 /usr/local/openresty/luajit/bin/luajit -e "
