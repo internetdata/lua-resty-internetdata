@@ -90,7 +90,7 @@ Your app gets a header for each thing that is known, and none for what isn't. `a
 | `X-InternetData-Matched` | `vpn,country` | The rules this visitor matched |
 | `X-InternetData-Error` | `quota_exceeded` | Why a lookup failed |
 
-A log format can name them too, as `$http_x_internetdata_country`. Your own Lua code has the same in `ngx.ctx.internetdata`, a table with `found`, `matched` and `error`, and `lookup` answers for any address:
+A log format can name them too, as `$http_x_internetdata_country`. Your own Lua code has the same in `ngx.ctx.internetdata` after `access`: a table with `matched`, a list, and `found` or `error` where a lookup was made. `lookup` answers for any address:
 
 ```lua
 local internetdata = require "resty.internetdata"
@@ -111,7 +111,7 @@ What `setup` takes. A list is a table, or text with commas or spaces between, as
 | `block_countries` | | Countries to act on, as two-letter codes |
 | `allow_countries` | | The only countries to let through; set this or `block_countries` |
 | `block_asns` | | Networks to act on by AS number, such as `AS9009` |
-| `block_companies` | | Companies to act on by domain or full name; as text, separated by semicolons |
+| `block_companies` | | Companies to act on by domain or full name; in text, separated by semicolons |
 | `action` | `block` | `block` answers a visitor who matches with a `403`; `log` lets them through marked |
 | `allow_ips` | | Addresses and ranges never looked up |
 | `block_message` | | The sentence a refused visitor reads, in place of one naming what was found |

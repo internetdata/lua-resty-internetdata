@@ -32,6 +32,12 @@ createServer((req, res) => {
     const allowed = req.headers.authorization === 'Bearer test-key'
         && /^internetdata-(nginx|openresty)\/\d+\.\d+\.\d+( |$)/.test(req.headers['user-agent']);
     const found = known[ip];
+    // Nothing of the visitor's but their address.
+    const more = Object.keys(req.headers).filter((name) => !['host', 'authorization', 'accept', 'user-agent', 'connection', 'content-length'].includes(name));
+    if (more.length > 0) {
+        res.writeHead(400).end(`more than was asked: ${more.join(', ')}`);
+        return;
+    }
     setTimeout(() => {
         res.writeHead(!allowed ? 401 : (found ? 200 : 500), { 'content-type': 'application/json' });
         res.end(JSON.stringify(found ? { ip: ip, ...none, vpn: {}, bot: {}, company: { name: '', domain: '', type: '' }, ...found } : {}));

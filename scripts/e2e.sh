@@ -19,6 +19,7 @@ for file in http http_connect http_headers ; do
     curl -fsSL -o "$work/resty/$file.lua" \
         "https://raw.githubusercontent.com/ledgetech/lua-resty-http/v$http_version/lib/resty/$file.lua"
 done
+echo 'staff:{PLAIN}secret' > "$work/staff"
 chmod -R a+rX "$work"
 
 # One nginx.conf: <host> <the block rule> [<another setting>].
@@ -31,8 +32,9 @@ http {
     resolver 127.0.0.11;
     set_real_ip_from $subnet;
     real_ip_header X-Forwarded-For;
-    # Off by default. On, the library has to drop those itself.
+    # As they are by default nginx drops both itself. Here the library has to.
     underscores_in_headers on;
+    ignore_invalid_headers off;
     lua_package_path "/library/?.lua;/work/?.lua;;";
     lua_shared_dict internetdata 16m;
     init_by_lua_block {
@@ -74,9 +76,9 @@ http {
         location /staff {
             satisfy any;
             auth_basic staff;
-            auth_basic_user_file /etc/nginx/none;
+            auth_basic_user_file /work/staff;
             access_by_lua_block {
-                require("resty.internetdata").access()
+                require("resty.internetdata").access("refuse")
                 ngx.exit(ngx.DECLINED)
             }
             proxy_pass http://stand-in:9002;
@@ -100,8 +102,17 @@ http {
             content_by_lua_block {
                 local internetdata = require "resty.internetdata"
                 local found = internetdata.lookup(ngx.var.arg_ip)
-                ngx.say(found.country, " ", found.asn, " ", tostring(internetdata.lookup("example.com")), " ",
-                    select(2, internetdata.lookup("example.com")))
+                local none, why = internetdata.lookup("example.com")
+                local absent, reason = internetdata.lookup(ngx.var.arg_other)
+                internetdata.access()
+                ngx.say(found.country, " ", found.asn, " ", tostring(none), " ", why, " ", tostring(absent), " ", reason, " ",
+                    require("cjson").encode(ngx.ctx.internetdata.matched))
+            }
+            log_by_lua_block {
+                local found, why = require("resty.internetdata").lookup("45.34.0.1")
+                if found or why ~= "phase" then
+                    ngx.log(ngx.ERR, "log phase: ", tostring(why))
+                end
             }
         }
     }

@@ -1,13 +1,13 @@
 // Visits one server from addresses of its choosing, named in X-Forwarded-For as a proxy in front would.
 import assert from 'node:assert/strict';
-import { request } from 'node:http';
+import { Agent, request } from 'node:http';
 
 const host = process.argv[2];
 
-function visit(site, ip, headers = {}, path = '/page', body, server = host) {
+function visit(site, ip, headers = {}, path = '/page', body, server = host, agent = undefined) {
     return new Promise((resolve, reject) => {
         const started = performance.now();
-        const options = { hostname: server, path: path, method: body === undefined ? 'GET' : 'POST', headers: { host: site, 'x-forwarded-for': ip, ...headers } };
+        const options = { agent: agent, hostname: server, path: path, method: body === undefined ? 'GET' : 'POST', headers: { host: site, 'x-forwarded-for': ip, ...headers } };
         request(options, (res) => {
             let text = '';
             res.setEncoding('utf8').on('data', (chunk) => (text += chunk)).on('end', () => resolve({
@@ -38,7 +38,7 @@ const vpn = {
     vpn: '1', 'vpn-provider': 'mullvad', proxy: '0', tor: '0', relay: '0', hosting: '1',
 };
 const forged = {
-    'x-internetdata-country': 'US', 'X-InternetData-Matched': 'x', 'X_InternetData_VPN': '0', connection: 'close, X-InternetData-VPN',
+    'x-internetdata-country': 'US', 'X-InternetData-Matched': 'x', 'X_InternetData_VPN': '0', 'X.InternetData.Tor': '0', connection: 'close, X-InternetData-VPN',
 };
 for (const site of ['tag.test', 'fastcgi.test']) {
     assert.deepEqual(await app(site, '185.65.134.1', forged), vpn, site);
@@ -48,11 +48,23 @@ for (const site of ['tag.test', 'fastcgi.test']) {
     assert.deepEqual([uk.city, uk['as-name']], ['Köln', 'Andrews  & Arnold'], site);
 }
 assert.equal(await times('185.65.134.1'), 1);
-assert.equal((await app('tag.test', '2606:4700::1111'))['as-name'], 'Cloudflare, Inc.');
+// An IPv4 visitor as a listener for both writes them, and one whose request carries a trace of its own.
+assert.deepEqual(await app('tag.test', '::ffff:185.65.134.1'), vpn);
+assert.equal(await times('185.65.134.1'), 1);
+const trace = { traceparent: '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01', cookie: 'session=1' };
+assert.equal((await app('tag.test', '2606:4700::1111', trace))['as-name'], 'Cloudflare, Inc.');
 assert.equal((await visit('tag.test', '81.2.69.142', {}, '/page', 'a body')).echoed, 'a body');
 
 const refused = await visit('refuse.test', '185.65.134.1');
 assert.deepEqual([refused.status, refused.body, refused.type, refused.cache], [403, '{"error":"access denied"}', 'application/json', 'no-store']);
+// A refused request's body isn't taken for the next request on its connection.
+const line = new Agent({ keepAlive: true, maxSockets: 1 });
+const [post, next] = await Promise.all([
+    visit('refuse.test', '185.65.134.1', {}, '/page', `GET /smuggled HTTP/1.1\r\nHost: x\r\n\r\n${'x'.repeat(20000)}`, host, line),
+    visit('refuse.test', '81.2.69.142', {}, '/page', undefined, host, line),
+]);
+line.destroy();
+assert.deepEqual([post.status, next.status, JSON.parse(next.body).country], [403, 200, 'GB']);
 const page = await visit('refuse.test', '185.65.134.1', { accept: 'text/html' });
 assert.deepEqual([page.status, page.type, page.cache], [403, 'text/html; charset=utf-8', 'no-store']);
 assert.ok(page.body.includes('This site doesn&#39;t accept connections through a VPN. Turn it off and reload the page.'), page.body);
@@ -65,13 +77,19 @@ assert.equal((await visit('refuse.test', '81.2.69.142', {}, '/app-refuses')).typ
 assert.deepEqual(await app('refuse.test', '185.65.134.1', forged, '/open'), {}, 'a location that only strips');
 assert.equal((await visit('refuse.test', '8.8.8.8', {}, '/login')).status, 200, 'a location with rules of its own');
 assert.equal((await visit('refuse.test', '81.2.69.142', {}, '/login')).status, 403, 'a location with rules of its own');
+const staff = { authorization: `Basic ${Buffer.from('staff:secret').toString('base64')}` };
 assert.equal((await visit('refuse.test', '81.2.69.142', {}, '/staff')).status, 401, 'no way past a password');
+assert.equal((await visit('refuse.test', '185.65.134.1', staff, '/staff')).status, 200, 'the password is enough');
 assert.equal((await visit('refuse.test', '185.65.134.1', {}, '/typo')).status, 200, 'a policy setup has none of');
 const logged = await app('log.test', '185.65.134.1');
 assert.deepEqual([logged.matched, logged.vpn], ['vpn,country,company', '1']);
 assert.deepEqual(await app('quiet.test', '185.65.134.1', forged), { matched: 'vpn' });
-const own = await visit('own.test', '10.0.0.1', {}, '/?ip=185.65.134.1');
-assert.deepEqual(own.body.trim().split(' '), ['NL', '39351', 'nil', 'not', 'an', 'IP', 'address']);
+for (let i = 0; i < 4; i++) {
+    const own = await visit('own.test', '10.0.0.1', {}, '/?ip=185.65.134.1');
+    assert.equal(own.body.trim(), 'NL 39351 nil not an IP address nil not an IP address {}');
+}
+// Asked about in the log phase, where nginx makes no connection.
+assert.equal(await times('45.34.0.1'), 0);
 
 // Requests from one address that come together share one lookup, even where no answer is kept.
 for (const [server, lookups] of [[host, 1], [`${host}-fresh`, 2]]) {

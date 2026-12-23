@@ -54,6 +54,10 @@ same(judged({ block_companies = " Example, Inc.;" .. paid.company.domain:upper()
 same(judged({ block_companies = { paid.company.name } }), "company")
 same(judged({ block_companies = { "Example, Inc." } }), "")
 
+-- A blank entry, such as an unset variable's, names no one.
+local nameless = with(paid, { company = { name = "", domain = "", type = "" } })
+same(judged({ block_companies = { "", " " }, block = { "" }, block_countries = " " }, nameless), "")
+
 -- A relay is judged as a relay alone, a vouched-for bot is never refused, and no country matches no list.
 local relay = with(paid, { is_vpn = false, is_relay = true, is_hosting = true })
 same(judged({ block = "hosting" }, relay), "")
@@ -100,6 +104,10 @@ for message, options in pairs({
     ["cache_ttl is 1h, not a number"] = { cache_ttl = "1h" },
     ["blocks is no setting"] = { blocks = "vpn" },
     ["block is a number, not a list"] = { block = 1 },
+    ['block has "tor" as a key'] = { block = { tor = true } },
+    ['block_countries has "3" as a key'] = { block_countries = { "CU", [3] = "IR" } },
+    ["block_message is a table, not a sentence"] = { block_message = { "Sorry" } },
+    ["base_url is not a URL"] = { base_url = "api.internetdata.io" },
     ['dict is "other", which nginx has none of'] = { dict = "other" },
     ['policies names "api_key" in login'] = { policies = { login = { api_key = "k" } } },
 }) do

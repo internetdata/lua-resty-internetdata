@@ -41,6 +41,10 @@ fi
 
 [ -n "${OPM_GITHUB_TOKEN:-}" ] && [ -n "${LUAROCKS_API_KEY:-}" ] || { echo "set OPM_GITHUB_TOKEN and LUAROCKS_API_KEY" >&2; exit 1; }
 git -C "$here" describe --exact-match --tags HEAD | grep -qx "v$version" || { echo "HEAD is not v$version" >&2; exit 1; }
-docker run --rm -v "$work:/w" -w /w -e ROCKSPEC="$rockspec" -e OPM_GITHUB_TOKEN -e LUAROCKS_API_KEY "$image" bash -ec "$build"'
-    opm upload
-    luarocks upload --api-key="$LUAROCKS_API_KEY" "$ROCKSPEC"'
+[ -z "$(git -C "$here" status --porcelain)" ] || { echo "the checkout has changes v$version doesn't" >&2; exit 1; }
+docker run --rm -v "$work:/w" -w /w -e ROCKSPEC="$rockspec" -e VERSION="$version" -e OPM_GITHUB_TOKEN -e LUAROCKS_API_KEY "$image" bash -ec "$build"'
+    # Each registry refuses a version it has, so a run that stopped between the two can be finished by another.
+    has() { curl -sS -o /dev/null -w "%{http_code}" "$1" | grep -qE "^(200|302)$"; }
+    has "https://opm.openresty.org/api/pkg/fetch?account=internetdata&name=lua-resty-internetdata&op=eq&version=$VERSION" ||
+        opm upload
+    has "https://luarocks.org/$ROCKSPEC" || luarocks upload --api-key="$LUAROCKS_API_KEY" "$ROCKSPEC"'

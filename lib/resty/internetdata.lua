@@ -32,6 +32,9 @@ local REST_AFTER, REST_TTL = 3, 30
 -- The least an answer is kept, so that requests arriving together share it whatever the setting.
 local SHARED_TTL = 1
 
+-- A base URL's scheme, host, port and path.
+local URL = "^(https?)://([^/:]+):?(%d*)(.-)/*$"
+
 local DEFAULTS = {
     base_url = "https://api.internetdata.io",
     dict = "internetdata",
@@ -180,17 +183,26 @@ local function wrong(name, message)
     error("internetdata: " .. name .. " " .. message, 0)
 end
 
--- A list as a table, or as text with commas or spaces between, which is what an environment variable holds.
+-- A list as a table, or as text with commas or spaces between, which is what an environment variable holds. Blank
+-- entries are left out, such as one an unset variable leaves behind.
 local function list_of(name, value, separators)
-    if type(value) == "table" then
-        return value
-    end
-    if type(value) ~= "string" then
+    local entries = value
+    if type(value) == "string" then
+        entries = {}
+        for entry in value:gmatch(separators or "[^,%s]+") do
+            entries[#entries + 1] = entry
+        end
+    elseif type(value) ~= "table" then
         wrong(name, "is a " .. type(value) .. ", not a list")
     end
+    for key in pairs(entries) do
+        if type(key) ~= "number" or key < 1 or key > #entries then
+            wrong(name, 'has "' .. tostring(key) .. '" as a key: write a list, such as { "one", "another" }')
+        end
+    end
     local list = {}
-    for entry in value:gmatch(separators or "[^,%s]+") do
-        entry = entry:match("^%s*(.-)%s*$")
+    for _, entry in ipairs(entries) do
+        entry = tostring(entry):match("^%s*(.-)%s*$")
         if entry ~= "" then
             list[#list + 1] = entry
         end
@@ -201,9 +213,9 @@ end
 local function countries_of(name, value)
     local set = {}
     for _, entry in ipairs(list_of(name, value)) do
-        local code = tostring(entry):upper()
+        local code = entry:upper()
         if not IS_COUNTRY[code] then
-            wrong(name, 'names "' .. tostring(entry) .. '", which is not a two-letter country code' ..
+            wrong(name, 'names "' .. entry .. '", which is not a two-letter country code' ..
                 (code == "UK" and ": Britain's is GB" or ""))
         end
         set[code] = true
@@ -225,9 +237,9 @@ local function read_settings(options)
 
     local block, seen = {}, {}
     for _, entry in ipairs(list_of("block", read.block)) do
-        local signal = tostring(entry):lower()
+        local signal = entry:lower()
         if not IS_SIGNAL[signal] then
-            wrong("block", 'names "' .. tostring(entry) .. '", which is none of ' .. table.concat(SIGNALS, ", "))
+            wrong("block", 'names "' .. entry .. '", which is none of ' .. table.concat(SIGNALS, ", "))
         end
         if not seen[signal] then
             seen[signal] = true
@@ -242,9 +254,9 @@ local function read_settings(options)
     end
     local asns = {}
     for _, entry in ipairs(list_of("block_asns", read.block_asns)) do
-        local number = tostring(entry):match("^[aA]?[sS]?([1-9]%d*)$")
+        local number = entry:match("^[aA]?[sS]?([1-9]%d*)$")
         if not number or tonumber(number) > 4294967295 then
-            wrong("block_asns", 'names "' .. tostring(entry) .. '", which is not an AS number like AS9009')
+            wrong("block_asns", 'names "' .. entry .. '", which is not an AS number like AS9009')
         end
         asns[number] = true
     end
@@ -252,18 +264,24 @@ local function read_settings(options)
     local companies = {}
     -- A company's name can have a comma and spaces in it.
     for _, entry in ipairs(list_of("block_companies", read.block_companies, "[^;]+")) do
-        companies[tostring(entry):lower()] = true
+        companies[entry:lower()] = true
     end
     read.block_companies = companies
     local ranges = {}
     for _, entry in ipairs(list_of("allow_ips", read.allow_ips)) do
-        local range = parse_range(tostring(entry))
+        local range = parse_range(entry)
         if not range then
-            wrong("allow_ips", 'names "' .. tostring(entry) .. '", which is not an address or a range')
+            wrong("allow_ips", 'names "' .. entry .. '", which is not an address or a range')
         end
         ranges[#ranges + 1] = range
     end
     read.allow_ips = ranges
+    if read.block_message ~= nil and type(read.block_message) ~= "string" then
+        wrong("block_message", "is a " .. type(read.block_message) .. ", not a sentence")
+    end
+    if not tostring(read.base_url):find(URL) then
+        wrong("base_url", "is not a URL")
+    end
     if read.action ~= "block" and read.action ~= "log" then
         wrong("action", 'is "' .. tostring(read.action) .. '", not block or log')
     end
@@ -419,17 +437,15 @@ end
 
 local function ask(settings, ip)
     local deadline = ngx.now() + settings.timeout_ms / 1000
-    local scheme, host, port, prefix = settings.base_url:match("^(https?)://([^/:]+):?(%d*)(.-)/*$")
-    if not scheme then
-        return failure("network", "base_url is not a URL")
-    end
+    local scheme, host, port, prefix = settings.base_url:match(URL)
     local client = http.new()
     -- Each step gets what is left of the one timeout.
     local function left()
         ngx.update_time()
         client:set_timeout(math.max(1, (deadline - ngx.now()) * 1000))
     end
-    left()
+    -- Two steps in one: the TCP connection and the TLS handshake take this long each.
+    client:set_timeout(settings.timeout_ms / 2)
     local ok, err = client:connect({
         scheme = scheme,
         host = host,
@@ -449,6 +465,8 @@ local function ask(settings, ip)
             Authorization = "Bearer " .. settings.api_key,
             Accept = "application/json",
             ["User-Agent"] = USER_AGENT,
+            -- An empty list sends none. lua-resty-http 0.18 sends the visitor's own where a request doesn't say.
+            traceparent = {},
         },
     })
     local body
@@ -484,6 +502,9 @@ local function keep(dict, key, found, ttl)
     dict:set(key, cjson.encode(found), math.max(SHARED_TTL, ttl))
 end
 
+-- The phases nginx lets Lua open a connection in.
+local CONNECTS = { rewrite = true, access = true, content = true, timer = true, ssl_cert = true }
+
 -- What the API says of an address, or a table with error and message. Every worker shares the answer, and requests from
 -- one address that arrive together wait for one lookup.
 local function look_up(settings, ip)
@@ -492,6 +513,10 @@ local function look_up(settings, ip)
     local found = kept(dict, key) or kept(dict, "rest")
     if found then
         return found
+    end
+    local phase = ngx.get_phase()
+    if not CONNECTS[phase] then
+        return failure("phase", "nginx makes no connection in its " .. phase .. " phase")
     end
     local seconds = settings.timeout_ms / 1000
     local lock, err = resty_lock:new(settings.dict, { timeout = seconds, exptime = seconds + 1 })
@@ -506,7 +531,12 @@ local function look_up(settings, ip)
     found = kept(dict, key)
     if not found then
         local ok, answer = pcall(ask, settings, ip)
-        found = ok and answer or failure("server_error", tostring(answer))
+        if not ok then
+            -- Our own fault and no answer of the API's, so nothing is kept of it.
+            lock:unlock()
+            return failure("internal", tostring(answer))
+        end
+        found = answer
         keep(dict, key, found, found.error and math.min(FAILURE_TTL, settings.cache_ttl) or settings.cache_ttl)
         if found.error == "network" or found.error == "server_error" then
             if (dict:incr("failures", 1, 0) or 0) >= REST_AFTER then
@@ -564,7 +594,7 @@ end
 -- access does it by itself: call this in a location that reaches the same app without it.
 function _M.strip()
     for name in pairs(ngx.req.get_headers(0, true)) do
-        if name:lower():gsub("_", "-"):find("^x%-internetdata") then
+        if name:lower():gsub("[_.]", "-"):find("^x%-internetdata") then
             ngx.req.clear_header(name)
         end
     end
@@ -643,6 +673,8 @@ code { font-size: 0.92em; overflow-wrap: anywhere; }
 ]]
 
 local function refuse(settings, signals)
+    -- As ngx_lua's documentation asks of an answer that leaves the request's body unread.
+    ngx.req.discard_body()
     ngx.status = ngx.HTTP_FORBIDDEN
     ngx.header["Cache-Control"] = "no-store"
     if (ngx.var.http_accept or ""):find("text/html", 1, true) then
@@ -659,11 +691,12 @@ end
 --- Checks the visitor, for access_by_lua: by the server's rules, or those of the policy it names. What is found is left
 -- in ngx.ctx.internetdata for your own code, `{ found, matched, error }`.
 function _M.access(policy)
+    _M.strip()
+    ngx.ctx.internetdata = { matched = {} }
     if not base then
         ngx.log(ngx.ERR, "internetdata: setup was never called: call it in init_by_lua")
         return
     end
-    _M.strip()
     local settings = base
     if policy then
         settings = policies[policy]
@@ -673,16 +706,18 @@ function _M.access(policy)
         end
     end
     -- nginx's own realip module puts the visitor's address here when a proxy it trusts is in front.
-    local address = ngx.var.binary_remote_addr
+    local address, ip = ngx.var.binary_remote_addr, ngx.var.remote_addr
     if #address == 16 and address:sub(1, 12) == MAPPED then
+        -- An IPv4 visitor on a listener for both.
         address = address:sub(13)
+        ip = ("%d.%d.%d.%d"):format(address:byte(1, 4))
     end
     if (#address ~= 4 and #address ~= 16) or not is_public(address) or in_ranges(address, settings.allow_ips) then
         return
     end
 
     local dict = ngx.shared[settings.dict]
-    local found = look_up(settings, ngx.var.remote_addr)
+    local found = look_up(settings, ip)
     if found.error then
         ngx.ctx.internetdata = { error = found.error, matched = {} }
         say(dict, "a lookup failed (" .. found.error .. "): " .. found.message, 60)
@@ -705,12 +740,13 @@ function _M.access(policy)
     end
 end
 
---- What the API says of any address, for your own code: a table, or nil and why.
+--- What the API says of any address, for your own code: a table, or nil and why. In a phase that can't connect, such as
+-- log, it answers for an address already looked up.
 function _M.lookup(ip)
     if not base then
         return nil, "setup was never called: call it in init_by_lua"
     end
-    if not parse_address(ip) then
+    if type(ip) ~= "string" or not parse_address(ip) then
         return nil, "not an IP address"
     end
     local found = look_up(base, ip)
