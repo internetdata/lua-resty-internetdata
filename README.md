@@ -10,12 +10,12 @@ On plain nginx, use the [nginx module](https://github.com/internetdata/nginx-plu
 ## Getting Started
 
 1. Create a free API key, with no card, in the [InternetData console](https://app.internetdata.io/?utm_source=readme&utm_medium=referral&utm_campaign=lua-resty-internetdata).
-2. Install the library with OPM or LuaRocks:
+2. Install the library, one file, beside [lua-resty-http](https://github.com/ledgetech/lua-resty-http), which sends its requests:
 
 ```bash
-opm get internetdata/lua-resty-internetdata
-# or
-luarocks install lua-resty-internetdata
+opm get ledgetech/lua-resty-http
+sudo curl -fsSL -o /usr/local/openresty/site/lualib/resty/internetdata.lua \
+  https://raw.githubusercontent.com/internetdata/lua-resty-internetdata/main/lib/resty/internetdata.lua
 ```
 
 3. Set it up in `nginx.conf`, with your key and the visitors to refuse, and call it in the locations to check:
