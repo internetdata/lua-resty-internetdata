@@ -1,0 +1,729 @@
+-- InternetData for OpenResty: it looks each visitor up before their request reaches your app, tells the app who they
+-- are in request headers, and can refuse them by country, network, company and privacy signals.
+
+local bit = require "bit"
+local cjson = require "cjson.safe"
+local http = require "resty.http"
+local resty_lock = require "resty.lock"
+
+local _M = { _VERSION = "1.0.0" }
+
+local USER_AGENT = "internetdata-openresty/" .. _M._VERSION
+
+local SIGNALS = { "vpn", "tor", "pubproxy", "resproxy", "mobproxy", "dcproxy", "ispproxy", "hosting", "relay", "smtp" }
+local PROXIES = { "pubproxy", "resproxy", "mobproxy", "dcproxy", "ispproxy" }
+
+-- Every country InternetData answers with: ISO 3166-1's two-letter codes, and XK for Kosovo.
+local COUNTRIES = [[
+    AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW
+    BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI
+    FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN
+    IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME
+    MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF
+    PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV
+    SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS XK
+    YE YT ZA ZM ZW
+]]
+
+-- A failed lookup is remembered this long, so an outage costs an address one wait and not one for every request.
+local FAILURE_TTL = 10
+-- Three failures in a row, whoever they were for, and lookups rest this long, so an outage holds up a few visitors.
+local REST_AFTER, REST_TTL = 3, 30
+-- The least an answer is kept, so that requests arriving together share it whatever the setting.
+local SHARED_TTL = 1
+
+local DEFAULTS = {
+    base_url = "https://api.internetdata.io",
+    dict = "internetdata",
+    timeout_ms = 2500,
+    cache_ttl = 3600,
+    block = {},
+    block_countries = {},
+    allow_countries = {},
+    block_asns = {},
+    block_companies = {},
+    allow_ips = {},
+    action = "block",
+    fail_closed = false,
+    forward = true,
+}
+
+-- What a policy may set for itself. The rest is one for the server.
+local RULES = {
+    block = true, block_countries = true, allow_countries = true, block_asns = true, block_companies = true,
+    allow_ips = true, action = true, block_message = true, fail_closed = true, forward = true,
+}
+
+local base, policies
+
+local function set_of(list)
+    local set = {}
+    for _, entry in ipairs(list) do
+        set[entry] = true
+    end
+    return set
+end
+
+local IS_SIGNAL = set_of(SIGNALS)
+local IS_COUNTRY = {}
+for code in COUNTRIES:gmatch("%u%u") do
+    IS_COUNTRY[code] = true
+end
+
+---- Addresses, as their 4 or 16 bytes, which is how nginx keeps $binary_remote_addr
+
+local function parse_four(text)
+    local bytes = {}
+    for part in (text .. "."):gmatch("([^.]*)%.") do
+        if not part:find("^%d%d?%d?$") or (#part > 1 and part:sub(1, 1) == "0") or tonumber(part) > 255 then
+            return nil
+        end
+        bytes[#bytes + 1] = tonumber(part)
+    end
+    return #bytes == 4 and string.char(bytes[1], bytes[2], bytes[3], bytes[4]) or nil
+end
+
+local function groups_of(half)
+    local bytes = {}
+    if half == "" then
+        return bytes
+    end
+    for group in (half .. ":"):gmatch("([^:]*):") do
+        if not group:find("^%x%x?%x?%x?$") then
+            return nil
+        end
+        local value = tonumber(group, 16)
+        bytes[#bytes + 1] = string.char(math.floor(value / 256), value % 256)
+    end
+    return bytes
+end
+
+local MAPPED = ("\0"):rep(10) .. "\255\255"
+
+local function parse_address(text)
+    if not text:find(":", 1, true) then
+        return parse_four(text)
+    end
+    -- An IPv4 address at the end stands for the last two groups.
+    local head, tail = text:match("^(.*:)([^:]*%.[^:]*)$")
+    if tail then
+        local four = parse_four(tail)
+        if not four then
+            return nil
+        end
+        local a, b, c, d = four:byte(1, 4)
+        text = head .. ("%x:%x"):format(a * 256 + b, c * 256 + d)
+    end
+    local before, after = text:match("^(.-)::(.*)$")
+    local first, last = groups_of(before or text), groups_of(after or "")
+    if not first or not last then
+        return nil
+    end
+    local missing = 8 - #first - #last
+    if (before and missing < 1) or (not before and missing ~= 0) then
+        return nil
+    end
+    local bytes = table.concat(first) .. ("\0\0"):rep(missing) .. table.concat(last)
+    -- An IPv4-mapped IPv6 address is the IPv4 address it carries.
+    return bytes:sub(1, 12) == MAPPED and bytes:sub(13) or bytes
+end
+
+local function parse_range(text)
+    local address, bits = text:match("^([^/]+)/(%d%d?%d?)$")
+    local bytes = parse_address(address or text)
+    if not bytes then
+        return nil
+    end
+    local width = #bytes * 8
+    local prefix = tonumber(bits) or width
+    if bits and width == 32 and address:find(":", 1, true) then
+        -- An IPv4-mapped range counts its bits from the start of the IPv6 address.
+        prefix = prefix - 96
+    end
+    if prefix < 0 or prefix > width then
+        return nil
+    end
+    return { bytes = bytes, prefix = prefix }
+end
+
+local function in_ranges(bytes, ranges)
+    for _, range in ipairs(ranges) do
+        if #range.bytes == #bytes then
+            local whole = math.floor(range.prefix / 8)
+            local rest = range.prefix % 8
+            if bytes:sub(1, whole) == range.bytes:sub(1, whole) and (rest == 0 or
+                bit.rshift(bytes:byte(whole + 1), 8 - rest) == bit.rshift(range.bytes:byte(whole + 1), 8 - rest)) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local PRIVATE = {}
+for range in ([[
+    0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.0.2.0/24 192.168.0.0/16
+    198.18.0.0/15 198.51.100.0/24 203.0.113.0/24 224.0.0.0/3 2001:db8::/32
+]]):gmatch("%S+") do
+    PRIVATE[#PRIVATE + 1] = parse_range(range)
+end
+
+-- Whether an address can be a visitor's. A private one is a health check's, or that of a proxy nginx isn't told of.
+-- Every IPv6 address given out so far is in 2000::/3.
+local function is_public(bytes)
+    return not in_ranges(bytes, PRIVATE) and (#bytes == 4 or bit.rshift(bytes:byte(1), 5) == 1)
+end
+
+---- Settings
+
+local function wrong(name, message)
+    error("internetdata: " .. name .. " " .. message, 0)
+end
+
+-- A list as a table, or as text with commas or spaces between, which is what an environment variable holds.
+local function list_of(name, value, separators)
+    if type(value) == "table" then
+        return value
+    end
+    if type(value) ~= "string" then
+        wrong(name, "is a " .. type(value) .. ", not a list")
+    end
+    local list = {}
+    for entry in value:gmatch(separators or "[^,%s]+") do
+        entry = entry:match("^%s*(.-)%s*$")
+        if entry ~= "" then
+            list[#list + 1] = entry
+        end
+    end
+    return list
+end
+
+local function countries_of(name, value)
+    local set = {}
+    for _, entry in ipairs(list_of(name, value)) do
+        local code = tostring(entry):upper()
+        if not IS_COUNTRY[code] then
+            wrong(name, 'names "' .. tostring(entry) .. '", which is not a two-letter country code' ..
+                (code == "UK" and ": Britain's is GB" or ""))
+        end
+        set[code] = true
+    end
+    return set
+end
+
+local function read_settings(options)
+    local read = {}
+    for name, default in pairs(DEFAULTS) do
+        read[name] = default
+    end
+    for name, value in pairs(options) do
+        if name ~= "policies" and name ~= "api_key" and name ~= "block_message" and DEFAULTS[name] == nil then
+            wrong(tostring(name), "is no setting")
+        end
+        read[name] = value
+    end
+
+    local block, seen = {}, {}
+    for _, entry in ipairs(list_of("block", read.block)) do
+        local signal = tostring(entry):lower()
+        if not IS_SIGNAL[signal] then
+            wrong("block", 'names "' .. tostring(entry) .. '", which is none of ' .. table.concat(SIGNALS, ", "))
+        end
+        if not seen[signal] then
+            seen[signal] = true
+            block[#block + 1] = signal
+        end
+    end
+    read.block = block
+    read.block_countries = countries_of("block_countries", read.block_countries)
+    read.allow_countries = countries_of("allow_countries", read.allow_countries)
+    if next(read.block_countries) and next(read.allow_countries) then
+        wrong("block_countries", "and allow_countries are both set: set one of them")
+    end
+    local asns = {}
+    for _, entry in ipairs(list_of("block_asns", read.block_asns)) do
+        local number = tostring(entry):match("^[aA]?[sS]?([1-9]%d*)$")
+        if not number or tonumber(number) > 4294967295 then
+            wrong("block_asns", 'names "' .. tostring(entry) .. '", which is not an AS number like AS9009')
+        end
+        asns[number] = true
+    end
+    read.block_asns = asns
+    local companies = {}
+    -- A company's name can have a comma and spaces in it.
+    for _, entry in ipairs(list_of("block_companies", read.block_companies, "[^;]+")) do
+        companies[tostring(entry):lower()] = true
+    end
+    read.block_companies = companies
+    local ranges = {}
+    for _, entry in ipairs(list_of("allow_ips", read.allow_ips)) do
+        local range = parse_range(tostring(entry))
+        if not range then
+            wrong("allow_ips", 'names "' .. tostring(entry) .. '", which is not an address or a range')
+        end
+        ranges[#ranges + 1] = range
+    end
+    read.allow_ips = ranges
+    if read.action ~= "block" and read.action ~= "log" then
+        wrong("action", 'is "' .. tostring(read.action) .. '", not block or log')
+    end
+    for _, name in ipairs({ "fail_closed", "forward" }) do
+        if type(read[name]) ~= "boolean" then
+            wrong(name, "is " .. tostring(read[name]) .. ", not true or false")
+        end
+    end
+    for _, name in ipairs({ "timeout_ms", "cache_ttl" }) do
+        if type(read[name]) ~= "number" or read[name] < (name == "timeout_ms" and 1 or 0) then
+            wrong(name, "is " .. tostring(read[name]) .. ", not a number")
+        end
+    end
+    return read
+end
+
+--- Reads the settings, for init_by_lua. One that is wrong raises an error that names it, so nginx refuses to start.
+function _M.setup(options)
+    local read = read_settings(options or {})
+    if type(read.api_key) ~= "string" or read.api_key:find("^%s*$") then
+        wrong("api_key", "is not set")
+    end
+    read.api_key = read.api_key:match("^%s*(.-)%s*$")
+    if read.api_key:find("[^!-~]") then
+        -- A key copied out of a document can bring a curly quote or an invisible space along. Never log the key.
+        wrong("api_key", "holds a character no key has: copy it again from the console")
+    end
+    if not ngx.shared[read.dict] then
+        local name = tostring(read.dict)
+        wrong("dict", 'is "' .. name .. '", which nginx has none of: declare it with lua_shared_dict ' .. name ..
+            " 16m;")
+    end
+    local named = {}
+    for name, own in pairs(options.policies or {}) do
+        local merged = {}
+        for setting, value in pairs(options) do
+            merged[setting] = value
+        end
+        for setting, value in pairs(own) do
+            if not RULES[setting] then
+                wrong("policies", 'names "' .. tostring(setting) .. '" in ' .. tostring(name) ..
+                    ", which is a setting of the whole server or none")
+            end
+            merged[setting] = value
+        end
+        -- One list of countries in a policy stands in for either of the server's.
+        if own.block_countries and not own.allow_countries then
+            merged.allow_countries = nil
+        elseif own.allow_countries and not own.block_countries then
+            merged.block_countries = nil
+        end
+        named[name] = read_settings(merged)
+    end
+    base, policies = read, named
+end
+
+---- Rules
+
+-- What a visitor matches: a signal block names, or country, asn or company. A bot whose operator vouches for its
+-- address is never refused for where it comes from: search engines crawl from hosting networks, and from one country.
+local function judge(settings, found)
+    local matched = {}
+    if found.verified_bot then
+        return matched
+    end
+    for _, signal in ipairs(settings.block) do
+        -- iCloud Private Relay and company gateways run on hosting networks, so a relay is judged as a relay alone.
+        if found.flags[signal] and not (signal == "hosting" and found.flags.relay) then
+            matched[#matched + 1] = signal
+        end
+    end
+    -- A visitor whose country is unknown matches neither list.
+    if found.country ~= "" and (settings.block_countries[found.country] or
+        (next(settings.allow_countries) and not settings.allow_countries[found.country])) then
+        matched[#matched + 1] = "country"
+    end
+    if found.asn ~= "" and settings.block_asns[found.asn] then
+        matched[#matched + 1] = "asn"
+    end
+    if found.company and (settings.block_companies[found.company.name:lower()] or
+        settings.block_companies[found.company.domain:lower()]) then
+        matched[#matched + 1] = "company"
+    end
+    return matched
+end
+
+-- A misconfiguration is the same on every request, so each message is logged once in a while.
+local function say(dict, message, every)
+    if dict:add("said:" .. message, true, every) then
+        ngx.log(ngx.ERR, "internetdata: ", message)
+    end
+end
+
+-- Says which rules the key's answers can't decide, since nothing else shows that they never match.
+local function warn_of_gaps(dict, settings, found)
+    local never = ", which your plan's answers don't include, so it never matches"
+    for _, signal in ipairs(settings.block) do
+        if found.flags[signal] == nil then
+            say(dict, "block names " .. signal .. never, 3600)
+        end
+    end
+    if next(settings.block_companies) and not found.company then
+        say(dict, "block_companies is a rule on the company" .. never, 3600)
+    end
+end
+
+---- Lookups
+
+local function text_of(value)
+    return (type(value) == "string" or type(value) == "number") and tostring(value) or ""
+end
+
+local function table_of(value)
+    return type(value) == "table" and value or {}
+end
+
+-- What is kept of an answer. A field your plan leaves out stays absent, which is not the same as false.
+local function record_of(answer)
+    if type(answer) ~= "table" or type(answer.ip) ~= "string" or type(answer.location) ~= "table" then
+        return nil
+    end
+    local flags = {}
+    for _, signal in ipairs(SIGNALS) do
+        local flag = answer["is_" .. signal]
+        if type(flag) == "boolean" then
+            flags[signal] = flag
+        end
+    end
+    local asn, number = table_of(answer.asn), tonumber(table_of(answer.asn).asn) or 0
+    local found = {
+        flags = flags,
+        country = text_of(answer.location.country),
+        city = text_of(answer.location.city),
+        asn = number > 0 and ("%.0f"):format(number) or "",
+        as_name = text_of(asn.name),
+        network_type = text_of(asn.type),
+        vpn_provider = text_of(table_of(answer.vpn).provider),
+        verified_bot = table_of(answer.bot).verified == true,
+    }
+    if type(answer.company) == "table" then
+        found.company = {
+            name = text_of(answer.company.name),
+            domain = text_of(answer.company.domain),
+            type = text_of(answer.company.type),
+        }
+    end
+    return found
+end
+
+local function failure(kind, message)
+    return { error = kind, message = message }
+end
+
+local function ask(settings, ip)
+    local deadline = ngx.now() + settings.timeout_ms / 1000
+    local scheme, host, port, prefix = settings.base_url:match("^(https?)://([^/:]+):?(%d*)(.-)/*$")
+    if not scheme then
+        return failure("network", "base_url is not a URL")
+    end
+    local client = http.new()
+    -- Each step gets what is left of the one timeout.
+    local function left()
+        ngx.update_time()
+        client:set_timeout(math.max(1, (deadline - ngx.now()) * 1000))
+    end
+    left()
+    local ok, err = client:connect({
+        scheme = scheme,
+        host = host,
+        port = tonumber(port) or (scheme == "https" and 443 or 80),
+        ssl_server_name = scheme == "https" and host or nil,
+        ssl_verify = scheme == "https",
+    })
+    if not ok then
+        return failure("network", "can't connect to the API: " .. tostring(err))
+    end
+    left()
+    local res
+    res, err = client:request({
+        path = prefix .. "/" .. ngx.escape_uri(ip),
+        headers = {
+            Host = port == "" and host or host .. ":" .. port,
+            Authorization = "Bearer " .. settings.api_key,
+            Accept = "application/json",
+            ["User-Agent"] = USER_AGENT,
+        },
+    })
+    local body
+    if res then
+        left()
+        body, err = res:read_body()
+    end
+    if not body then
+        client:close()
+        return failure("network", "the API didn't answer: " .. tostring(err))
+    end
+    client:set_keepalive(60000, 16)
+    if res.status == 401 then
+        return failure("unauthorized", "the API doesn't know this key")
+    elseif res.status == 403 then
+        return failure("forbidden", "the key isn't allowed to look addresses up")
+    elseif res.status == 429 then
+        -- With no Retry-After it is a used-up quota, which waiting a moment doesn't help.
+        return res.headers["Retry-After"] and failure("rate_limited", "too many lookups at once")
+            or failure("quota_exceeded", "your organization's quota is used up")
+    elseif res.status ~= 200 then
+        return failure("server_error", "the API answered " .. res.status)
+    end
+    return record_of(cjson.decode(body)) or failure("server_error", "the answer isn't one the library can read")
+end
+
+local function kept(dict, key)
+    local entry = dict:get(key)
+    return entry and cjson.decode(entry) or nil
+end
+
+local function keep(dict, key, found, ttl)
+    dict:set(key, cjson.encode(found), math.max(SHARED_TTL, ttl))
+end
+
+-- What the API says of an address, or a table with error and message. Every worker shares the answer, and requests from
+-- one address that arrive together wait for one lookup.
+local function look_up(settings, ip)
+    local dict = ngx.shared[settings.dict]
+    local key = "ip:" .. ip
+    local found = kept(dict, key) or kept(dict, "rest")
+    if found then
+        return found
+    end
+    local seconds = settings.timeout_ms / 1000
+    local lock, err = resty_lock:new(settings.dict, { timeout = seconds, exptime = seconds + 1 })
+    if not lock then
+        return failure("network", tostring(err))
+    end
+    local waited
+    waited, err = lock:lock("lock:" .. ip)
+    if not waited then
+        return failure("network", "the lookup it waited for never ended: " .. tostring(err))
+    end
+    found = kept(dict, key)
+    if not found then
+        local ok, answer = pcall(ask, settings, ip)
+        found = ok and answer or failure("server_error", tostring(answer))
+        keep(dict, key, found, found.error and math.min(FAILURE_TTL, settings.cache_ttl) or settings.cache_ttl)
+        if found.error == "network" or found.error == "server_error" then
+            if (dict:incr("failures", 1, 0) or 0) >= REST_AFTER then
+                keep(dict, "rest", found, REST_TTL)
+            end
+        else
+            dict:delete("failures")
+        end
+    end
+    lock:unlock()
+    return found
+end
+
+---- The headers
+
+local function tell(name, value)
+    if value ~= "" then
+        -- A control character in a name would break the request that carries it.
+        ngx.req.set_header("X-InternetData-" .. name, (value:gsub("%c", " ")))
+    end
+end
+
+-- 1 where any of the signals holds, 0 where none of those known does, and nothing where none is known.
+local function flag_of(found, signals)
+    local value = ""
+    for _, signal in ipairs(signals) do
+        if found.flags[signal] then
+            return "1"
+        elseif found.flags[signal] == false then
+            value = "0"
+        end
+    end
+    return value
+end
+
+local function tell_all(found)
+    local company = found.company or { name = "", domain = "", type = "" }
+    tell("Country", found.country)
+    tell("City", found.city)
+    tell("ASN", found.asn)
+    tell("AS-Name", found.as_name)
+    tell("Network-Type", found.network_type)
+    tell("Company", company.name)
+    tell("Company-Domain", company.domain)
+    tell("Company-Type", company.type)
+    tell("VPN", flag_of(found, { "vpn" }))
+    tell("VPN-Provider", found.vpn_provider)
+    tell("Proxy", flag_of(found, PROXIES))
+    tell("Tor", flag_of(found, { "tor" }))
+    tell("Relay", flag_of(found, { "relay" }))
+    tell("Hosting", flag_of(found, { "hosting" }))
+end
+
+--- Drops every header a visitor sent under one of these names, which is what lets your app trust the ones it gets.
+-- access does it by itself: call this in a location that reaches the same app without it.
+function _M.strip()
+    for name in pairs(ngx.req.get_headers(0, true)) do
+        if name:lower():gsub("_", "-"):find("^x%-internetdata") then
+            ngx.req.clear_header(name)
+        end
+    end
+end
+
+---- The refusal
+
+-- How a refusal names each signal, and whether it is something the visitor can turn off.
+local PHRASES = {
+    vpn = { "through a VPN", true },
+    tor = { "through Tor", true },
+    pubproxy = { "through a proxy", true },
+    resproxy = { "through a proxy", true },
+    mobproxy = { "through a proxy", true },
+    dcproxy = { "through a proxy", true },
+    ispproxy = { "through a proxy", true },
+    relay = { "through a privacy relay such as iCloud Private Relay", true },
+    hosting = { "from a hosting or cloud network", false },
+    smtp = { "from a mail server", false },
+}
+
+local function reason(signals)
+    if signals[1] == "unavailable" then
+        return "This site couldn't check your connection just now. Try again in a minute."
+    end
+    if #signals == 1 and signals[1] == "country" then
+        return "This site isn't available in your country."
+    end
+    local phrases, seen, off = {}, {}, ""
+    for _, signal in ipairs(signals) do
+        local phrase = PHRASES[signal]
+        if phrase and not seen[phrase[1]] then
+            seen[phrase[1]] = true
+            phrases[#phrases + 1] = phrase[1]
+        end
+        if phrase and phrase[2] then
+            off = " Turn it off and reload the page."
+        end
+    end
+    if #phrases == 0 then
+        return "This site doesn't accept connections from the network you're on."
+    end
+    local last = table.remove(phrases)
+    local all = #phrases > 0 and table.concat(phrases, ", ") .. " or " .. last or last
+    return "This site doesn't accept connections " .. all .. "." .. off
+end
+
+local function escaped(text)
+    return (text:gsub("[&<>\"']", function(letter) return "&#" .. letter:byte() .. ";" end))
+end
+
+local PAGE = [[
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Access denied</title>
+<style>
+:root { color-scheme: light dark; --fg: #1b1f24; --muted: #5b6470; --bg: #ffffff; --line: #d9dee4; }
+@media (prefers-color-scheme: dark) { :root { --fg: #e6e9ed; --muted: #9aa4af; --bg: #14171b; --line: #2b3138; } }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.55 system-ui, sans-serif; }
+main { max-width: 34rem; margin: 12vh auto; padding: 0 16px; }
+h1 { font-size: 1.6rem; line-height: 1.25; margin: 0 0 1rem; }
+code { font-size: 0.92em; overflow-wrap: anywhere; }
+.details { color: var(--muted); font-size: 0.9rem; border-top: 1px solid var(--line); padding-top: 1rem; }
+</style>
+</head>
+<body><main>
+<h1>Access denied</h1>
+<p>{message}</p>
+<p class="details">Your IP address: <code>{ip}</code></p>
+</main></body>
+</html>
+]]
+
+local function refuse(settings, signals)
+    ngx.status = ngx.HTTP_FORBIDDEN
+    ngx.header["Cache-Control"] = "no-store"
+    if (ngx.var.http_accept or ""):find("text/html", 1, true) then
+        local values = { message = settings.block_message or reason(signals), ip = ngx.var.remote_addr }
+        ngx.header["Content-Type"] = "text/html; charset=utf-8"
+        ngx.print((PAGE:gsub("{(%a+)}", function(name) return values[name] and escaped(values[name]) end)))
+    else
+        ngx.header["Content-Type"] = "application/json"
+        ngx.print('{"error":"access denied"}')
+    end
+    return ngx.exit(ngx.HTTP_FORBIDDEN)
+end
+
+--- Checks the visitor, for access_by_lua: by the server's rules, or those of the policy it names. What is found is left
+-- in ngx.ctx.internetdata for your own code, `{ found, matched, error }`.
+function _M.access(policy)
+    if not base then
+        ngx.log(ngx.ERR, "internetdata: setup was never called: call it in init_by_lua")
+        return
+    end
+    _M.strip()
+    local settings = base
+    if policy then
+        settings = policies[policy]
+        if not settings then
+            say(ngx.shared[base.dict], 'access names the policy "' .. tostring(policy) .. '", and setup has none', 60)
+            settings = base
+        end
+    end
+    -- nginx's own realip module puts the visitor's address here when a proxy it trusts is in front.
+    local address = ngx.var.binary_remote_addr
+    if #address == 16 and address:sub(1, 12) == MAPPED then
+        address = address:sub(13)
+    end
+    if (#address ~= 4 and #address ~= 16) or not is_public(address) or in_ranges(address, settings.allow_ips) then
+        return
+    end
+
+    local dict = ngx.shared[settings.dict]
+    local found = look_up(settings, ngx.var.remote_addr)
+    if found.error then
+        ngx.ctx.internetdata = { error = found.error, matched = {} }
+        say(dict, "a lookup failed (" .. found.error .. "): " .. found.message, 60)
+        tell("Error", found.error)
+        if settings.fail_closed then
+            tell("Matched", "unavailable")
+            return refuse(settings, { "unavailable" })
+        end
+        return
+    end
+    warn_of_gaps(dict, settings, found)
+    local matched = judge(settings, found)
+    ngx.ctx.internetdata = { found = found, matched = matched }
+    if settings.forward then
+        tell_all(found)
+    end
+    tell("Matched", table.concat(matched, ","))
+    if #matched > 0 and settings.action == "block" then
+        return refuse(settings, matched)
+    end
+end
+
+--- What the API says of any address, for your own code: a table, or nil and why.
+function _M.lookup(ip)
+    if not base then
+        return nil, "setup was never called: call it in init_by_lua"
+    end
+    if not parse_address(ip) then
+        return nil, "not an IP address"
+    end
+    local found = look_up(base, ip)
+    if found.error then
+        return nil, found.error
+    end
+    return found
+end
+
+-- For the tests alone.
+_M._private = {
+    judge = judge, record_of = record_of, reason = reason, parse_address = parse_address, parse_range = parse_range,
+    in_ranges = in_ranges, is_public = is_public, policy = function(name) return name and policies[name] or base end,
+}
+
+return _M
