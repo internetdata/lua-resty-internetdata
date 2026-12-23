@@ -375,7 +375,8 @@ local function say(dict, message, every)
     end
 end
 
--- Says which rules the key's answers can't decide, since nothing else shows that they never match.
+-- Says which rules the key's answers can't decide, since nothing else shows that they never match, and which can catch
+-- a search engine where no answer says who is one.
 local function warn_of_gaps(dict, settings, found)
     local never = ", which your plan's answers don't include, so it never matches"
     for _, signal in ipairs(settings.block) do
@@ -385,6 +386,10 @@ local function warn_of_gaps(dict, settings, found)
     end
     if next(settings.block_companies) and not found.company then
         say(dict, "block_companies is a rule on the company" .. never, 3600)
+    end
+    if not found.bots and (next(settings.allow_countries) or set_of(settings.block).hosting) then
+        say(dict, "your plan's answers don't say which crawlers are genuine, so block's hosting and allow_countries " ..
+            "can refuse a search engine: name its ranges in allow_ips", 3600)
     end
 end
 
@@ -420,6 +425,7 @@ local function record_of(answer)
         network_type = text_of(asn.type),
         vpn_provider = text_of(table_of(answer.vpn).provider),
         verified_bot = table_of(answer.bot).verified == true,
+        bots = type(answer.bot) == "table",
     }
     if type(answer.company) == "table" then
         found.company = {

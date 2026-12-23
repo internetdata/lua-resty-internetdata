@@ -18,6 +18,7 @@ const known = {
     '45.33.0.1': { location: { country: 'US' }, asn: { asn: 63949, name: 'Slow, Inc.' }, delay: 300 },
     '45.33.0.2': { location: { country: 'US' }, delay: 6000 },
     '45.33.0.3': { location: { country: 'US' }, delay: 600 },
+    '45.33.0.4': { location: { country: 'US' }, bot: undefined },
 };
 const asked = {};
 

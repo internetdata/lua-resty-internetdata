@@ -140,7 +140,10 @@ run() {
     config "$host" '"tor"' 'cache_ttl = 0,' > "$work/$host-fresh.conf"
     serve "$image" "$host-fresh.conf" --detach --network-alias "$host-fresh" > /dev/null
     serve "$image" "$host.conf" --detach --name "$network-$host" --network-alias "$host" > /dev/null
-    docker run --rm --network "$network" -v "$here/scripts/visit.mjs:/visit.mjs:ro" "$node" node /visit.mjs "$host"
+    docker run --rm --network "$network" -v "$here/scripts/visit.mjs:/visit.mjs:ro" "$node" node /visit.mjs "$host" || return 1
+    docker exec "$network-$host" sh -c 'cat /usr/local/openresty/nginx/logs/error.log 2> /dev/null' | grep -qF 'which crawlers are genuine' ||
+        docker logs "$network-$host" 2>&1 | grep -qF 'which crawlers are genuine' ||
+        { echo "the log never warned of refusing a search engine"; return 1; }
 }
 
 hosts=()
