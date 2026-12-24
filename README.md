@@ -18,6 +18,8 @@ sudo curl -fsSL -o /usr/local/openresty/site/lualib/resty/internetdata.lua \
   https://raw.githubusercontent.com/internetdata/lua-resty-internetdata/main/lib/resty/internetdata.lua
 ```
 
+   With [LuaRocks](https://luarocks.org/modules/internetdata/lua-resty-internetdata), `luarocks install lua-resty-internetdata` installs both.
+
 3. Set it up in `nginx.conf`, with your key and the visitors to refuse, and call it in the locations to check:
 
 ```nginx
