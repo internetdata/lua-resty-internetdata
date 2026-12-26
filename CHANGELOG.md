@@ -2,6 +2,12 @@
 
 What each release changed for you, newest first. Each line is a commit's summary, linked to its full description and diff.
 
+## 1.3.0 - 2026-12-26
+
+### Features
+
+- Let a plugin of another gateway ask, with `spared`, whether a visitor would go through without a lookup, for when it can't read its key ([`99baef2`](https://github.com/internetdata/lua-resty-internetdata/commit/99baef286899fbbf0f9a9a6ea905e78ec2de3cdd))
+
 ## 1.2.0 - 2026-12-26
 
 ### Features
