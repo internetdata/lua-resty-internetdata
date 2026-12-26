@@ -140,7 +140,7 @@ require("resty.internetdata").setup({
 
 `access_by_lua_block { require("resty.internetdata").access("login") }` then checks a location by it.
 
-A list the policy gives as an empty table, such as `block = {}`, turns the server's off for that location. One left blank, as an unset environment variable leaves it, doesn't.
+To turn one of the server's lists off for a location, set it to `false` in the policy, as in `block = false`. A list left empty keeps the server's, so an environment variable you forgot to set opens nothing.
 
 Under `satisfy any`, OpenResty takes a Lua handler that returns as permission, password or not. End the block with `ngx.exit(ngx.DECLINED)` there, after the call.
 

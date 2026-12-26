@@ -60,8 +60,11 @@ local RULES = {
     allow_ips = true, action = true, block_message = true, fail_closed = true, forward = true,
 }
 
+-- The settings that are lists, and what an entry of each is where it's text. A company's name can have a comma and spaces
+-- in it.
 local LISTS = {
-    block = true, block_countries = true, allow_countries = true, block_asns = true, block_companies = true, allow_ips = true,
+    block = "[^,%s]+", block_countries = "[^,%s]+", allow_countries = "[^,%s]+", block_asns = "[^,%s]+",
+    block_companies = "[^;]+", allow_ips = "[^,%s]+",
 }
 
 local base, policies
@@ -196,11 +199,11 @@ end
 
 -- A list as a table, or as text with commas or spaces between, which is what an environment variable holds. Blank
 -- entries are left out, such as one an unset variable leaves behind.
-local function list_of(name, value, separators)
+local function list_of(name, value)
     local entries = value
     if type(value) == "string" then
         entries = {}
-        for entry in value:gmatch(separators or "[^,%s]+") do
+        for entry in value:gmatch(LISTS[name]) do
             entries[#entries + 1] = entry
         end
     elseif type(value) ~= "table" then
@@ -221,10 +224,10 @@ local function list_of(name, value, separators)
     return list
 end
 
--- Whether a policy's list says nothing, as an unset variable's does, and so leaves the server's in place. An empty table
--- says to lift it.
-local function is_blank(name, value)
-    return not (type(value) == "table" and next(value) == nil) and next(list_of(name, value)) == nil
+-- Whether a policy gives a list that says something. An unset variable leaves one that doesn't, `{ os.getenv("X") }`
+-- included, and the server's stays in place. `false` is how a policy lifts the server's.
+local function says(name, value)
+    return value ~= nil and value ~= false and next(list_of(name, value)) ~= nil
 end
 
 local function countries_of(name, value)
@@ -279,8 +282,7 @@ local function read_settings(options)
     end
     read.block_asns = asns
     local companies = {}
-    -- A company's name can have a comma and spaces in it.
-    for _, entry in ipairs(list_of("block_companies", read.block_companies, "[^;]+")) do
+    for _, entry in ipairs(list_of("block_companies", read.block_companies)) do
         companies[entry:lower()] = true
     end
     read.block_companies = companies
@@ -353,13 +355,14 @@ function _M.setup(options)
                 wrong("policies", 'names "' .. tostring(setting) .. '" in ' .. tostring(name) ..
                     ", which is a setting of the whole server or none")
             end
-            if not (LISTS[setting] and is_blank(setting, value)) then
+            if LISTS[setting] and value == false then
+                merged[setting] = {}
+            elseif not LISTS[setting] or says(setting, value) then
                 merged[setting] = value
             end
         end
         -- One list of countries in a policy stands in for either of the server's.
-        local blocks = own.block_countries ~= nil and next(list_of("block_countries", own.block_countries)) ~= nil
-        local allows = own.allow_countries ~= nil and next(list_of("allow_countries", own.allow_countries)) ~= nil
+        local blocks, allows = says("block_countries", own.block_countries), says("allow_countries", own.allow_countries)
         if blocks and not allows then
             merged.allow_countries = nil
         elseif allows and not blocks then

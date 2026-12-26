@@ -97,9 +97,11 @@ same(judged({ block_countries = country, policies = { office = { allow_countries
 same(judged({ allow_countries = "US", policies = { office = { allow_countries = "" } } }, paid, "office"), "country")
 same(judged({ block_countries = country, policies = { office = { block_countries = { "" } } } }, paid, "office"), "country")
 same(judged({ block = "vpn", policies = { office = { block = "" } } }, with(paid, { is_vpn = true }), "office"), "vpn")
--- An empty table is no unset variable's: it lifts the server's list.
-same(judged({ allow_countries = "US", policies = { office = { allow_countries = {} } } }, paid, "office"), "")
-same(judged({ block = "vpn", policies = { office = { block = {} } } }, with(paid, { is_vpn = true }), "office"), "")
+same(judged({ allow_countries = "US", policies = { office = { allow_countries = { os.getenv("NONE") } } } }, paid, "office"), "country")
+same(judged({ block_companies = paid.company.name, policies = { office = { block_companies = ";" } } }, paid, "office"), "company")
+-- `false` lifts the server's list, which no unset variable says.
+same(judged({ allow_countries = "US", policies = { office = { allow_countries = false } } }, paid, "office"), "")
+same(judged({ block = "vpn", policies = { office = { block = false } } }, with(paid, { is_vpn = true }), "office"), "")
 
 -- The memory outlives a reload, so a new key never reads what an old one's plan answered.
 local function keys_with(options)
