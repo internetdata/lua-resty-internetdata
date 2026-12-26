@@ -2,6 +2,18 @@
 
 What each release changed for you, newest first. Each line is a commit's summary, linked to its full description and diff.
 
+## 1.2.0 - 2026-12-26
+
+### Features
+
+- Turn one of the server's lists off in a policy with `false`, as in `block = false` ([`dc906d8`](https://github.com/internetdata/lua-resty-internetdata/commit/dc906d8205aa141715bf7094b532f467ba570c5b))
+
+### Fixes
+
+- Keep the server's list wherever a policy's own is empty, `{}` included: until now only the two country lists did. A policy that turned a list off with `{}` needs `false` instead ([`f066acb`](https://github.com/internetdata/lua-resty-internetdata/commit/f066acb00d1ab61adc82775055875d4fe0c91866)), ([`dc906d8`](https://github.com/internetdata/lua-resty-internetdata/commit/dc906d8205aa141715bf7094b532f467ba570c5b))
+- Drop a header a visitor sends under one of the library's names whatever mark stands for each `-` in it ([`f066acb`](https://github.com/internetdata/lua-resty-internetdata/commit/f066acb00d1ab61adc82775055875d4fe0c91866))
+- README: the LuaRocks command installs where OpenResty looks, on Fedora too ([`f066acb`](https://github.com/internetdata/lua-resty-internetdata/commit/f066acb00d1ab61adc82775055875d4fe0c91866))
+
 ## 1.1.1 - 2026-12-26
 
 ### Fixes
