@@ -1,8 +1,9 @@
 #!/bin/bash
 # Publishes the version checked out to OPM and LuaRocks, with OpenResty's own tools in its own image:
 #   OPM_GITHUB_TOKEN=... LUAROCKS_API_KEY=... bash scripts/publish.sh
-# The first is a GitHub token with user:email and read:org, of a member of the internetdata organization. With DRY_RUN=1
-# it needs neither: it builds both packages, installs each into an empty tree, and loads the library from there.
+# The first is a GitHub token with user:email and read:org, of a member of the internetdata organization. Without it
+# LuaRocks alone takes the version. With DRY_RUN=1 it needs neither: it builds both packages, installs each into an empty
+# tree, and loads the library from there.
 set -euo pipefail
 
 image="${OPENRESTY_IMAGE:-openresty/openresty:1.31.9.1-bookworm-fat}"
@@ -49,12 +50,16 @@ if [ "${DRY_RUN:-}" = 1 ]; then
     exit
 fi
 
-[ -n "${OPM_GITHUB_TOKEN:-}" ] && [ -n "${LUAROCKS_API_KEY:-}" ] || { echo "set OPM_GITHUB_TOKEN and LUAROCKS_API_KEY" >&2; exit 1; }
+[ -n "${LUAROCKS_API_KEY:-}" ] || { echo "set LUAROCKS_API_KEY" >&2; exit 1; }
 git -C "$here" describe --exact-match --tags HEAD | grep -qx "v$version" || { echo "HEAD is not v$version" >&2; exit 1; }
 [ -z "$(git -C "$here" status --porcelain)" ] || { echo "the checkout has changes v$version doesn't" >&2; exit 1; }
 docker run --rm -v "$work:/w" -w /w -e ROCKSPEC="$rockspec" -e VERSION="$version" -e OPM_GITHUB_TOKEN -e LUAROCKS_API_KEY "$image" bash -ec "$build"'
     # Each registry refuses a version it has, so a run that stopped between the two can be finished by another.
     has() { curl -sS -o /dev/null -w "%{http_code}" "$1" | grep -qE "^(200|302)$"; }
-    has "https://opm.openresty.org/api/pkg/fetch?account=internetdata&name=lua-resty-internetdata&op=eq&version=$VERSION" ||
-        opm upload
+    if [ -z "${OPM_GITHUB_TOKEN:-}" ]; then
+        echo "no OPM_GITHUB_TOKEN: OPM is left as it is" >&2
+    else
+        has "https://opm.openresty.org/api/pkg/fetch?account=internetdata&name=lua-resty-internetdata&op=eq&version=$VERSION" ||
+            opm upload
+    fi
     has "https://luarocks.org/$ROCKSPEC" || luarocks upload --api-key="$LUAROCKS_API_KEY" "$ROCKSPEC"'
