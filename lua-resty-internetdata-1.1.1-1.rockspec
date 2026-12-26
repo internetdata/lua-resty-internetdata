@@ -1,8 +1,8 @@
 package = "lua-resty-internetdata"
-version = "1.1.0-1"
+version = "1.1.1-1"
 source = {
     url = "git+https://github.com/internetdata/lua-resty-internetdata.git",
-    tag = "v1.1.0",
+    tag = "v1.1.1",
 }
 description = {
     summary = "Look up every visitor's IP address with InternetData: country, network, company, VPN, proxy and Tor",

@@ -2,6 +2,14 @@
 
 What each release changed for you, newest first. Each line is a commit's summary, linked to its full description and diff.
 
+## 1.1.1 - 2026-12-26
+
+### Fixes
+
+- Let visitors through while a lookup can't be made where `action` is `log`, with `fail_closed` on too: they were all refused ([`297a757`](https://github.com/internetdata/lua-resty-internetdata/commit/297a75732cb845f704867d68044a873e65912d57))
+- Ask again after you change your key: for up to `cache_ttl`, the new one read what the old one's plan had answered ([`297a757`](https://github.com/internetdata/lua-resty-internetdata/commit/297a75732cb845f704867d68044a873e65912d57))
+- Keep the server's country list where a policy's own is blank, as an unset variable's is: every country got in ([`297a757`](https://github.com/internetdata/lua-resty-internetdata/commit/297a75732cb845f704867d68044a873e65912d57)), ([`b0dfd58`](https://github.com/internetdata/lua-resty-internetdata/commit/b0dfd58a46607e9b7e81fb50a2f871c88862a005))
+
 ## 1.1.0 - 2026-12-23
 
 ### Features
