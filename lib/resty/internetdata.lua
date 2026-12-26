@@ -349,6 +349,8 @@ function _M.setup(options)
         -- neither.
         local blocks = own.block_countries ~= nil and next(list_of("block_countries", own.block_countries)) ~= nil
         local allows = own.allow_countries ~= nil and next(list_of("allow_countries", own.allow_countries)) ~= nil
+        merged.block_countries = blocks and own.block_countries or options.block_countries
+        merged.allow_countries = allows and own.allow_countries or options.allow_countries
         if blocks and not allows then
             merged.allow_countries = nil
         elseif allows and not blocks then

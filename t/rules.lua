@@ -94,6 +94,8 @@ same(private.policy("open").action, "log")
 same(private.policy("login").action, "block")
 same(judged({ allow_countries = "US", policies = { office = { block_countries = "" } } }, paid, "office"), "country")
 same(judged({ block_countries = country, policies = { office = { allow_countries = " " } } }, paid, "office"), "country")
+same(judged({ allow_countries = "US", policies = { office = { allow_countries = "" } } }, paid, "office"), "country")
+same(judged({ block_countries = country, policies = { office = { block_countries = {} } } }, paid, "office"), "country")
 
 -- The memory outlives a reload, so a new key never reads what an old one's plan answered.
 local function keys_with(options)
