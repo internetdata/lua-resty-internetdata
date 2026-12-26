@@ -243,6 +243,18 @@ local function countries_of(name, value)
     return set
 end
 
+local function ranges_of(value)
+    local ranges = {}
+    for _, entry in ipairs(list_of("allow_ips", value)) do
+        local range = parse_range(entry)
+        if not range then
+            wrong("allow_ips", 'names "' .. entry .. '", which is not an address or a range')
+        end
+        ranges[#ranges + 1] = range
+    end
+    return ranges
+end
+
 local function read_settings(options)
     local read = {}
     for name, default in pairs(DEFAULTS) do
@@ -286,15 +298,7 @@ local function read_settings(options)
         companies[entry:lower()] = true
     end
     read.block_companies = companies
-    local ranges = {}
-    for _, entry in ipairs(list_of("allow_ips", read.allow_ips)) do
-        local range = parse_range(entry)
-        if not range then
-            wrong("allow_ips", 'names "' .. entry .. '", which is not an address or a range')
-        end
-        ranges[#ranges + 1] = range
-    end
-    read.allow_ips = ranges
+    read.allow_ips = ranges_of(read.allow_ips)
     if read.block_message ~= nil and type(read.block_message) ~= "string" then
         wrong("block_message", "is a " .. type(read.block_message) .. ", not a sentence")
     end
@@ -745,20 +749,37 @@ local function refuse(settings, signals)
     return ngx.exit(ngx.HTTP_FORBIDDEN)
 end
 
---- Looks the visitor up and tells the app who they are, by settings that compile read. Returns the rules to refuse them
--- for, or nil where they may pass. What is found is left in ngx.ctx.internetdata, `{ found, matched, error }`. Drops
--- first whatever the visitor sent under our headers' names, as strip does.
-function _M.check(settings)
-    _M.strip()
-    ngx.ctx.internetdata = { matched = {} }
-    -- nginx's own realip module puts the visitor's address here when a proxy it trusts is in front.
+-- The visitor's address, in bytes and as text. nginx's own realip module puts it here when a proxy it trusts is in front.
+local function visitor()
     local address, ip = ngx.var.binary_remote_addr, ngx.var.remote_addr
     if #address == 16 and address:sub(1, 12) == MAPPED then
         -- An IPv4 visitor on a listener for both.
         address = address:sub(13)
         ip = ("%d.%d.%d.%d"):format(address:byte(1, 4))
     end
-    if (#address ~= 4 and #address ~= 16) or not is_public(address) or in_ranges(address, settings.allow_ips) then
+    return address, ip
+end
+
+-- A socket's client has no address at all.
+local function is_spared(address, ranges)
+    return (#address ~= 4 and #address ~= 16) or not is_public(address) or in_ranges(address, ranges)
+end
+
+--- Whether check would let this visitor through with no lookup: one at a private address, or at one allow_ips names. For
+-- a plugin whose other settings can't be read just now, its key's vault being down, say. A wrong entry raises an error.
+function _M.spared(allow_ips)
+    local address = visitor()
+    return is_spared(address, ranges_of(allow_ips or {}))
+end
+
+--- Looks the visitor up and tells the app who they are, by settings that compile read. Returns the rules to refuse them
+-- for, or nil where they may pass. What is found is left in ngx.ctx.internetdata, `{ found, matched, error }`. Drops
+-- first whatever the visitor sent under our headers' names, as strip does.
+function _M.check(settings)
+    _M.strip()
+    ngx.ctx.internetdata = { matched = {} }
+    local address, ip = visitor()
+    if is_spared(address, settings.allow_ips) then
         return nil
     end
 

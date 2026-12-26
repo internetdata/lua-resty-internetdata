@@ -102,7 +102,7 @@ if found then
 end
 ```
 
-If you're writing a plugin for another gateway that runs on OpenResty, `compile` reads settings that stand beside `setup`'s, and `check` and `refusal` leave the answer to your code.
+If you're writing a plugin for another gateway that runs on OpenResty, `compile` reads settings that stand beside `setup`'s, and `check` and `refusal` leave the answer to your code. While your plugin can't read its key, `spared` says whether `check` would have let the visitor through without a lookup.
 
 ## Settings
 
