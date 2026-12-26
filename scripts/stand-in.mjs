@@ -51,7 +51,7 @@ createServer((req, res) => {
 }).listen(9001);
 
 // What reached an app, in any spelling it might read as the module's own.
-const ours = (pairs) => JSON.stringify(Object.fromEntries(pairs.filter(([name]) => /^x[-_.]internetdata/.test(name))
+const ours = (pairs) => JSON.stringify(Object.fromEntries(pairs.filter(([name]) => /^x[^a-z0-9]internetdata/.test(name))
     .map(([name, value]) => [name.replace(/^x-internetdata-/, ''), Buffer.from(value, 'latin1').toString()])));
 
 createServer((req, res) => {

@@ -38,7 +38,7 @@ const vpn = {
     vpn: '1', 'vpn-provider': 'mullvad', proxy: '0', tor: '0', relay: '0', hosting: '1',
 };
 const forged = {
-    'x-internetdata-country': 'US', 'X-InternetData-Matched': 'x', 'X_InternetData_VPN': '0', 'X.InternetData.Tor': '0', connection: 'close, X-InternetData-VPN',
+    'x-internetdata-country': 'US', 'X-InternetData-Matched': 'x', 'X_InternetData_VPN': '0', 'X.InternetData.Tor': '0', 'X~InternetData-Relay': '1', connection: 'close, X-InternetData-VPN',
 };
 for (const site of ['tag.test', 'fastcgi.test']) {
     assert.deepEqual(await app(site, '185.65.134.1', forged), vpn, site);

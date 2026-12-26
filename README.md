@@ -18,7 +18,7 @@ sudo curl -fsSL -o /usr/local/openresty/site/lualib/resty/internetdata.lua \
   https://raw.githubusercontent.com/internetdata/lua-resty-internetdata/main/lib/resty/internetdata.lua
 ```
 
-   With [LuaRocks](https://luarocks.org/modules/internetdata/lua-resty-internetdata), `luarocks install lua-resty-internetdata` installs both.
+   With [LuaRocks](https://luarocks.org/modules/internetdata/lua-resty-internetdata), `sudo luarocks --lua-version=5.1 --tree=/usr/local install lua-resty-internetdata` installs both where OpenResty looks for them.
 
 3. Set it up in `nginx.conf`, with your key and the visitors to refuse, and call it in the locations to check:
 
@@ -139,6 +139,8 @@ require("resty.internetdata").setup({
 ```
 
 `access_by_lua_block { require("resty.internetdata").access("login") }` then checks a location by it.
+
+A list the policy gives as an empty table, such as `block = {}`, turns the server's off for that location. One left blank, as an unset environment variable leaves it, doesn't.
 
 Under `satisfy any`, OpenResty takes a Lua handler that returns as permission, password or not. End the block with `ngx.exit(ngx.DECLINED)` there, after the call.
 

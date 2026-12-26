@@ -60,6 +60,10 @@ local RULES = {
     allow_ips = true, action = true, block_message = true, fail_closed = true, forward = true,
 }
 
+local LISTS = {
+    block = true, block_countries = true, allow_countries = true, block_asns = true, block_companies = true, allow_ips = true,
+}
+
 local base, policies
 
 local function set_of(list)
@@ -217,6 +221,12 @@ local function list_of(name, value, separators)
     return list
 end
 
+-- Whether a policy's list says nothing, as an unset variable's does, and so leaves the server's in place. An empty table
+-- says to lift it.
+local function is_blank(name, value)
+    return not (type(value) == "table" and next(value) == nil) and next(list_of(name, value)) == nil
+end
+
 local function countries_of(name, value)
     local set = {}
     for _, entry in ipairs(list_of(name, value)) do
@@ -343,14 +353,13 @@ function _M.setup(options)
                 wrong("policies", 'names "' .. tostring(setting) .. '" in ' .. tostring(name) ..
                     ", which is a setting of the whole server or none")
             end
-            merged[setting] = value
+            if not (LISTS[setting] and is_blank(setting, value)) then
+                merged[setting] = value
+            end
         end
-        -- One list of countries in a policy stands in for either of the server's, and a blank one, as an unset variable's is, for
-        -- neither.
+        -- One list of countries in a policy stands in for either of the server's.
         local blocks = own.block_countries ~= nil and next(list_of("block_countries", own.block_countries)) ~= nil
         local allows = own.allow_countries ~= nil and next(list_of("allow_countries", own.allow_countries)) ~= nil
-        merged.block_countries = blocks and own.block_countries or options.block_countries
-        merged.allow_countries = allows and own.allow_countries or options.allow_countries
         if blocks and not allows then
             merged.allow_countries = nil
         elseif allows and not blocks then
@@ -629,11 +638,12 @@ local function tell_all(found)
     tell("Hosting", flag_of(found, { "hosting" }))
 end
 
---- Drops every header a visitor sent under one of these names, which is what lets your app trust the ones it gets.
+--- Drops every header a visitor sent under one of these names, whatever mark stands for each "-", since some apps read
+-- them all as one. That is what lets your app trust the ones it gets.
 -- access does it by itself: call this in a location that reaches the same app without it.
 function _M.strip()
     for name in pairs(ngx.req.get_headers(0, true)) do
-        if name:lower():gsub("[_.]", "-"):find("^x%-internetdata") then
+        if name:lower():gsub("[^%w]", "-"):find("^x%-internetdata") then
             ngx.req.clear_header(name)
         end
     end
