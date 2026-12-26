@@ -54,6 +54,7 @@ http {
                 },
                 quiet = { block = "vpn", action = "log", forward = false },
                 closed = { fail_closed = true },
+                trial = { fail_closed = true, action = "log" },
             },
         })
     }
@@ -95,6 +96,10 @@ http {
     server {
         listen 80; server_name closed.test;
         location / { access_by_lua_block { require("resty.internetdata").access("closed") } proxy_pass http://stand-in:9002; }
+    }
+    server {
+        listen 80; server_name trial.test;
+        location / { access_by_lua_block { require("resty.internetdata").access("trial") } proxy_pass http://stand-in:9002; }
     }
     server {
         listen 80; server_name own.test;

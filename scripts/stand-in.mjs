@@ -19,6 +19,10 @@ const known = {
     '45.33.0.2': { location: { country: 'US' }, delay: 6000 },
     '45.33.0.3': { location: { country: 'US' }, delay: 600 },
     '45.33.0.4': { location: { country: 'US' }, bot: undefined },
+    // Slow the first time, and out of order the next.
+    '45.33.0.5': { is_vpn: true, location: { country: 'US' }, delay: 1400, fails: 800 },
+    '45.33.0.6': { location: { country: 'US' }, delay: 6000 },
+    '45.33.0.7': { location: { country: 'US' } },
 };
 const asked = {};
 
@@ -32,7 +36,8 @@ createServer((req, res) => {
     asked[caller] = (asked[caller] ?? 0) + 1;
     const allowed = req.headers.authorization === 'Bearer test-key'
         && /^internetdata-(nginx|openresty)\/\d+\.\d+\.\d+( |$)/.test(req.headers['user-agent']);
-    const found = known[ip];
+    const broken = known[ip]?.fails !== undefined && asked[caller] > 1;
+    const found = broken ? undefined : known[ip];
     // Nothing of the visitor's but their address.
     const more = Object.keys(req.headers).filter((name) => !['host', 'authorization', 'accept', 'user-agent', 'connection', 'content-length'].includes(name));
     if (more.length > 0) {
@@ -42,7 +47,7 @@ createServer((req, res) => {
     setTimeout(() => {
         res.writeHead(!allowed ? 401 : (found ? 200 : 500), { 'content-type': 'application/json' });
         res.end(JSON.stringify(found ? { ip: ip, ...none, vpn: {}, bot: {}, company: { name: '', domain: '', type: '' }, ...found } : {}));
-    }, found?.delay ?? 0);
+    }, broken ? known[ip].fails : (found?.delay ?? 0));
 }).listen(9001);
 
 // What reached an app, in any spelling it might read as the module's own.

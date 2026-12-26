@@ -119,7 +119,7 @@ What `setup` takes. A list is a table, or text with commas or spaces between, as
 | `action` | `block` | `block` answers a visitor who matches with a `403`; `log` lets them through marked |
 | `allow_ips` | | Addresses and ranges never looked up |
 | `block_message` | | The sentence a refused visitor reads, in place of one naming what was found |
-| `fail_closed` | `false` | `true` refuses visitors while a lookup can't be made |
+| `fail_closed` | `false` | `true` refuses visitors while a lookup can't be made, or marks them where `action` is `log` |
 | `forward` | `true` | `false` leaves everything but the match and the error out of the headers |
 | `timeout_ms` | `2500` | How long a lookup may hold a request before the visitor is let through |
 | `cache_ttl` | `3600` | How long an answer is kept, in seconds |

@@ -321,7 +321,9 @@ local function read_whole(options)
         wrong("dict", 'is "' .. name .. '", which nginx has none of: declare it with lua_shared_dict ' .. name ..
             " 16m;")
     end
-    read.keys = ""
+    -- nginx keeps the memory across a reload, and what an answer holds is up to the key's plan.
+    read.keys = "internetdata:" ..
+        ngx.md5(table.concat({ read.base_url, read.api_key, read.cache_ttl, read.timeout_ms }, " ")) .. ":"
     read.agent = USER_AGENT
     return read
 end
@@ -343,10 +345,13 @@ function _M.setup(options)
             end
             merged[setting] = value
         end
-        -- One list of countries in a policy stands in for either of the server's.
-        if own.block_countries and not own.allow_countries then
+        -- One list of countries in a policy stands in for either of the server's, and a blank one, as an unset variable's is, for
+        -- neither.
+        local blocks = own.block_countries ~= nil and next(list_of("block_countries", own.block_countries)) ~= nil
+        local allows = own.allow_countries ~= nil and next(list_of("allow_countries", own.allow_countries)) ~= nil
+        if blocks and not allows then
             merged.allow_countries = nil
-        elseif own.allow_countries and not own.block_countries then
+        elseif allows and not blocks then
             merged.block_countries = nil
         end
         named[name] = read_settings(merged)
@@ -361,8 +366,6 @@ end
 -- is kept and when a lookup has failed: one set's short timeout never rests another's lookups.
 function _M.compile(options, agent)
     local read = read_whole(options)
-    read.keys = "internetdata:" ..
-        ngx.md5(table.concat({ read.base_url, read.api_key, read.cache_ttl, read.timeout_ms }, " ")) .. ":"
     read.agent = agent .. " " .. USER_AGENT
     return read
 end
@@ -751,7 +754,7 @@ function _M.check(settings)
         tell("Error", found.error)
         if settings.fail_closed then
             tell("Matched", "unavailable")
-            return { "unavailable" }
+            return settings.action == "block" and { "unavailable" } or nil
         end
         return nil
     end

@@ -111,6 +111,7 @@ assert.ok(reloaded.ms < 1500, `the reload took ${reloaded.ms.toFixed(0)} ms`);
 const started = await visit('tag.test', '45.32.255.1');
 assert.deepEqual(JSON.parse(started.body), { error: 'server_error' });
 assert.equal((await visit('closed.test', '45.32.255.1', { accept: 'text/html' })).status, 403);
+assert.deepEqual(await app('trial.test', '45.32.255.1'), { matched: 'unavailable', error: 'server_error' }, 'log refuses no one');
 assert.equal(await times('45.32.255.1'), 1);
 const late = await visit('tag.test', '45.33.0.2');
 assert.deepEqual(JSON.parse(late.body), { error: 'network' });

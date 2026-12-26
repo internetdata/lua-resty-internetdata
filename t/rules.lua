@@ -92,6 +92,16 @@ same(judged(policies, paid, "login"), "vpn country")
 same(judged(policies, paid, "home"), "")
 same(private.policy("open").action, "log")
 same(private.policy("login").action, "block")
+same(judged({ allow_countries = "US", policies = { office = { block_countries = "" } } }, paid, "office"), "country")
+same(judged({ block_countries = country, policies = { office = { allow_countries = " " } } }, paid, "office"), "country")
+
+-- The memory outlives a reload, so a new key never reads what an old one's plan answered.
+local function keys_with(options)
+    internetdata.setup(options)
+    return private.policy().keys
+end
+same(keys_with({ api_key = "one" }), keys_with({ api_key = "one", block = "vpn" }))
+same(keys_with({ api_key = "one" }) ~= keys_with({ api_key = "two" }), true, "two keys that share answers")
 
 -- Sets of settings that stand side by side share answers by key and by how they are kept, and leave setup's own alone.
 local own = private.policy()
