@@ -123,6 +123,17 @@ http {
         location / { return 200 "in"; }
     }
     server {
+        listen 80; server_name spared.test;
+        location / {
+            access_by_lua_block {
+                if not require("resty.internetdata").spared("203.0.113.0/24") then
+                    ngx.exit(403)
+                end
+            }
+            proxy_pass http://stand-in:9002;
+        }
+    }
+    server {
         listen 80; server_name twice.test;
         location / {
             access_by_lua_block { require("resty.internetdata").access() }
