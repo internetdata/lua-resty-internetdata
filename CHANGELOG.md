@@ -2,6 +2,14 @@
 
 What each release changed for you, newest first. Each line is a commit's summary, linked to its full description and diff.
 
+## 1.3.1 - 2026-12-27
+
+### Fixes
+
+- Look an address up once however it's written. On a server that listens on IPv6, `lookup(ngx.var.remote_addr)` asked again for an IPv4 visitor `access` had just looked up, and found nothing in the log phase ([`41253f6`](https://github.com/internetdata/lua-resty-internetdata/commit/41253f61003ffd10279fc4fba33e8926316b5b11))
+- Look up in `server_rewrite_by_lua` and `ssl_client_hello_by_lua` too, where a lookup was refused ([`41253f6`](https://github.com/internetdata/lua-resty-internetdata/commit/41253f61003ffd10279fc4fba33e8926316b5b11))
+- Drop what a visitor sends under the library's header names in `spared`, as `check` does ([`35ef048`](https://github.com/internetdata/lua-resty-internetdata/commit/35ef0482bb3ac5c73e0bdad885a48be759f232a5))
+
 ## 1.3.0 - 2026-12-26
 
 ### Features
