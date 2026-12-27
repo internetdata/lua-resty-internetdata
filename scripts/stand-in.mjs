@@ -23,6 +23,8 @@ const known = {
     '45.33.0.5': { is_vpn: true, location: { country: 'US' }, delay: 1400, fails: 800 },
     '45.33.0.6': { location: { country: 'US' }, delay: 6000 },
     '45.33.0.7': { location: { country: 'US' } },
+    '45.33.0.8': { location: { country: 'US' } },
+    '2606:4700::2222': { location: { country: 'US' } },
 };
 const asked = {};
 

@@ -1,6 +1,7 @@
 // Visits one server from addresses of its choosing, named in X-Forwarded-For as a proxy in front would.
 import assert from 'node:assert/strict';
 import { Agent, request } from 'node:http';
+import { request as requestTls } from 'node:https';
 
 const host = process.argv[2];
 
@@ -91,6 +92,21 @@ for (let i = 0; i < 4; i++) {
 }
 // Asked about in the log phase, where nginx makes no connection.
 assert.equal(await times('45.34.0.1'), 0);
+
+// One address is one lookup, however it's written.
+const spelled = await visit('twice.test', '45.33.0.8', {}, '/?ip=45.33.0.8,::ffff:45.33.0.8,::FFFF:2d21:8');
+assert.deepEqual([spelled.body.trim(), await times('45.33.0.8')], ['US US US', 1]);
+const longhand = await visit('twice.test', '10.0.0.1', {}, '/?ip=2606:4700::2222,2606:4700:0:0:0:0:0:2222,2606:4700::2222');
+assert.deepEqual([longhand.body.trim(), await times('2606:4700::2222')], ['US US US', 1]);
+
+// The two phases before a location is picked.
+assert.equal((await visit('early.test', '185.65.134.1')).status, 403, 'refused in server_rewrite');
+assert.equal((await app('early.test', '81.2.69.142')).country, 'GB', 'told in server_rewrite');
+const met = await new Promise((resolve, reject) => {
+    const options = { hostname: host, servername: 'tls.test', rejectUnauthorized: false, headers: { host: 'tls.test' } };
+    requestTls(options, (res) => resolve(res.resume().statusCode)).on('error', reject).end();
+});
+assert.deepEqual([met, await times('45.33.0.7')], [200, 1], 'looked up at the client hello');
 
 // Requests from one address that come together share one lookup, even where no answer is kept.
 for (const [server, lookups] of [[host, 1], [`${host}-fresh`, 2]]) {

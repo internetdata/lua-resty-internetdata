@@ -20,6 +20,8 @@ for file in http http_connect http_headers ; do
         "https://raw.githubusercontent.com/ledgetech/lua-resty-http/v$http_version/lib/resty/$file.lua"
 done
 echo 'staff:{PLAIN}secret' > "$work/staff"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj /CN=tls.test \
+    -keyout "$work/tls.key" -out "$work/tls.crt" 2> /dev/null
 chmod -R a+rX "$work"
 
 # One nginx.conf: <host> <the block rule> [<another setting>].
@@ -100,6 +102,40 @@ http {
     server {
         listen 80; server_name trial.test;
         location / { access_by_lua_block { require("resty.internetdata").access("trial") } proxy_pass http://stand-in:9002; }
+    }
+    server {
+        listen 80; server_name early.test;
+        server_rewrite_by_lua_block { require("resty.internetdata").access("refuse") }
+        location / { proxy_pass http://stand-in:9002; }
+    }
+    server {
+        listen 443 ssl; server_name tls.test;
+        ssl_certificate /work/tls.crt;
+        ssl_certificate_key /work/tls.key;
+        # Before the handshake there is no request yet, so what it finds is told by letting the visitor in or not.
+        ssl_client_hello_by_lua_block {
+            local found, why = require("resty.internetdata").lookup("45.33.0.7")
+            if not found or found.country ~= "US" then
+                ngx.log(ngx.ERR, "client hello: ", tostring(why))
+                ngx.exit(ngx.ERROR)
+            end
+        }
+        location / { return 200 "in"; }
+    }
+    server {
+        listen 80; server_name twice.test;
+        location / {
+            access_by_lua_block { require("resty.internetdata").access() }
+            content_by_lua_block {
+                local internetdata = require "resty.internetdata"
+                local found = {}
+                for spelling in ngx.var.arg_ip:gmatch("[^,]+") do
+                    local answer, why = internetdata.lookup(spelling)
+                    found[#found + 1] = answer and answer.country or why
+                end
+                ngx.say(table.concat(found, " "))
+            }
+        }
     }
     server {
         listen 80; server_name own.test;
