@@ -2,6 +2,12 @@
 
 What each release changed for you, newest first. Each line is a commit's summary, linked to its full description and diff.
 
+## 1.3.3 - 2026-12-28
+
+### Fixes
+
+- Leave the headers that `check` and `access` set in place when `spared` is asked after them ([`f3453cc`](https://github.com/internetdata/lua-resty-internetdata/commit/f3453cc62236e9d6b3e51ebabe25323a54efbe5a))
+
 ## 1.3.2 - 2026-12-28
 
 ### Fixes
