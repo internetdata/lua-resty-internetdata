@@ -199,4 +199,17 @@ for signal, sentence in pairs({ vpn = "<p>Turn your VPN off.</p>", unavailable =
     same(page:find(sentence, 1, true) ~= nil, true, signal .. " reads " .. page)
 end
 
+-- Asked before a check, `spared` drops what the visitor forged, and after one it leaves what the check told the app.
+local sent
+ngx.req = {
+    get_headers = function() return sent end,
+    clear_header = function(name) sent[name] = nil end,
+}
+ngx.var = { binary_remote_addr = "\10\0\0\1", remote_addr = "10.0.0.1" }
+for when, ctx in pairs({ before = {}, after = { internetdata = { matched = {} } } }) do
+    ngx.ctx, sent = ctx, { ["x_internetdata_country"] = "US" }
+    same(internetdata.spared(), true, "a private address")
+    same(sent["x_internetdata_country"], when == "after" and "US" or nil, when .. " a check")
+end
+
 print("ok: " .. checks .. " checks")
