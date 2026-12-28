@@ -2,6 +2,12 @@
 
 What each release changed for you, newest first. Each line is a commit's summary, linked to its full description and diff.
 
+## 1.3.2 - 2026-12-28
+
+### Fixes
+
+- Ask somebody nobody could look up to try again in a minute, where `fail_closed` showed them your `block_message` ([`5b2e657`](https://github.com/internetdata/lua-resty-internetdata/commit/5b2e6575c743f647eb3e269a173d4cd70e2ba3ff))
+
 ## 1.3.1 - 2026-12-27
 
 ### Fixes
