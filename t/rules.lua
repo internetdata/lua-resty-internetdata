@@ -192,4 +192,11 @@ same(private.reason({ "country" }), "This site isn't available in your country."
 same(private.reason({ "country", "asn" }), "This site doesn't accept connections from the network you're on.")
 same(private.reason({ "unavailable" }), "This site couldn't check your connection just now. Try again in a minute.")
 
+-- Your own sentence is for people your rules refuse, not for one nobody could look up.
+ngx.var = { http_accept = "text/html", remote_addr = "203.0.113.7" }
+for signal, sentence in pairs({ vpn = "<p>Turn your VPN off.</p>", unavailable = "Try again in a minute.</p>" }) do
+    local page = internetdata.refusal({ block_message = "Turn your VPN off." }, { signal })
+    same(page:find(sentence, 1, true) ~= nil, true, signal .. " reads " .. page)
+end
+
 print("ok: " .. checks .. " checks")

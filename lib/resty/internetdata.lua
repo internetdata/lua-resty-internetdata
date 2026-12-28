@@ -740,7 +740,9 @@ function _M.refusal(settings, signals)
     if not (ngx.var.http_accept or ""):find("text/html", 1, true) then
         return '{"error":"access denied"}', "application/json"
     end
-    local values = { message = settings.block_message or reason(signals), ip = ngx.var.remote_addr }
+    -- Your sentence is for people your rules refuse. One nobody could look up may be on no VPN at all.
+    local own = signals[1] ~= "unavailable" and settings.block_message
+    local values = { message = own or reason(signals), ip = ngx.var.remote_addr }
     local page = PAGE:gsub("{(%a+)}", function(name) return values[name] and escaped(values[name]) end)
     return page, "text/html; charset=utf-8"
 end

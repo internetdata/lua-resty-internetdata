@@ -118,7 +118,7 @@ What `setup` takes. A list is a table, or text with commas or spaces between, as
 | `block_companies` | | Companies to act on by domain or full name; in text, separated by semicolons |
 | `action` | `block` | `block` answers a visitor who matches with a `403`; `log` lets them through marked |
 | `allow_ips` | | Addresses and ranges never looked up |
-| `block_message` | | The sentence a refused visitor reads, in place of one naming what was found |
+| `block_message` | | The sentence a visitor your rules refuse reads, in place of one naming what was found |
 | `fail_closed` | `false` | `true` refuses visitors while a lookup can't be made, or marks them where `action` is `log` |
 | `forward` | `true` | `false` leaves everything but the match and the error out of the headers |
 | `timeout_ms` | `2500` | How long a lookup may hold a request before the visitor is let through |
